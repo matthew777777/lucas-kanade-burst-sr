@@ -3,9 +3,10 @@
 Takes a burst of RAW photos from a handheld camera and merges them into one cleaner, more detailed image, at the original size (1x) or
 twice the width and height (2x). The small hand shake between the frames is what makes the extra detail possible.
 
-![One frame and the merge of 12, 2x](assets/synthetic_2x.png)
+![Rocks: one frame and the 2x merge of 16](assets/rocks_2x.png)
 
-*A drawn test scene at 2x: one frame, and the merge of 12 (`python python/burst.py --synthetic -s 2`).*
+*Handheld phone burst, a 200 x 200 pixel part of the sensor. Left: one frame, demosaiced and enlarged 2x (bicubic). Right: `./run.sh --scale 2`
+on all 16 frames, which includes the final contrast step. Same colours and brightness for both; shown at twice the 2x size.*
 
 This is an independent implementation of
 
@@ -57,6 +58,10 @@ python python/burst.py --synthetic -s 2 -o out                              # no
 python python/burst.py /path/to/burst -s 2 --crop 1200,800,192,192 -o out   # x,y,width,height
 python python/preview.py output/merged_2x.dng merged_2x.png                 # a picture of a DNG
 ```
+
+![One frame and the merge of 12, 2x](assets/synthetic_2x.png)
+
+*A drawn test scene at 2x: one frame, and the merge of 12 (`python python/burst.py --synthetic -s 2`).*
 
 ## How it works
 
