@@ -59,10 +59,6 @@ python python/burst.py /path/to/burst -s 2 --crop 1200,800,192,192 -o out   # x,
 python python/preview.py output/merged_2x.dng merged_2x.png                 # a picture of a DNG
 ```
 
-![One frame and the merge of 12, 2x](assets/synthetic_2x.png)
-
-*A drawn test scene at 2x: one frame, and the merge of 12 (`python python/burst.py --synthetic -s 2`).*
-
 ## How it works
 
 1. **Noise** is measured from the burst itself; noise values stored in the files are ignored.
