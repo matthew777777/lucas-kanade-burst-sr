@@ -108,7 +108,19 @@ HlDonorGrid HlDonors(const float* x, int H, int W, const float* wb, float lo) {
           // shadow next to a cloud set the ratio: cyan clouds, green / pink bands at the clip edge
           // (Samsung hdrplus, 2026-11-26).
           const float t = std::clamp((std::max({v[0], v[1], v[2]}) - 0.5f * clip) / (0.25f * clip), 0.0f, 1.0f);
-          const float w = t * t;
+          float w = t * t;
+          if (w <= 0.0f) continue;
+          // Not beside a clipped pixel (2026-12-23): the merge mixes the capped (greyer) colour into the 1-2 px next to
+          // it. Branches in front of a clipped blue sky reported B/R 0.85 where the sky has > 1.15, and their whole
+          // 16 px block turned green-grey (IMG_20260928_185731_891). Fades out as the brightest pixel within 2 px clips.
+          float top = 0.0f;
+          for (int ny = std::max(y - 2, 0); ny <= std::min(y + 2, H - 1); ++ny)
+            for (int nx = std::max(xx - 2, 0); nx <= std::min(xx + 2, W - 1); ++nx) {
+              const size_t j = size_t(ny) * W + nx;
+              top = std::max({top, x[j], x[HW + j], x[2 * HW + j]});
+            }
+          const float e = std::clamp((top - lo) / std::max(clip - lo, 1e-6f), 0.0f, 1.0f);
+          w *= 1.0f - e * e * (3.0f - 2.0f * e);
           if (w <= 0.0f) continue;
           for (int p = 0; p < 3; ++p) {
             const int a = kHlPairs[p][0], b = kHlPairs[p][1];

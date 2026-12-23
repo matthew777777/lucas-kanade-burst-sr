@@ -120,6 +120,16 @@ void main() {
         float t = clamp((max(v.x, max(v.y, v.z)) - 0.5 * pc.clip) / (0.25 * pc.clip), 0.0, 1.0);
         float w = t * t;
         if (w <= 0.0) continue;
+        // not beside a clipped pixel: the merge mixes the capped colour in there (look_cpu.cpp HlDonors)
+        float top = 0.0;
+        for (int ny = max(yy - 2, 0); ny <= min(yy + 2, pc.H - 1); ++ny)
+          for (int nx = max(xx - 2, 0); nx <= min(xx + 2, pc.W - 1); ++nx) {
+            int j = ny * pc.W + nx;
+            top = max(top, max(x[j], max(x[HW2 + j], x[2 * HW2 + j])));
+          }
+        float e = clamp((top - lo) / max(pc.clip - lo, 1e-6), 0.0, 1.0);
+        w *= 1.0 - e * e * (3.0 - 2.0 * e);
+        if (w <= 0.0) continue;
         for (int p = 0; p < 3; ++p) {
           int a = (p == 2) ? 0 : p, b = (p == 0) ? 1 : (p == 1 ? 2 : 2);
           if (v[a] < lo && v[b] < lo) {
