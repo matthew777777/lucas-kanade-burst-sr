@@ -38,6 +38,9 @@ void Look(FinishState& f);           // Bayer period notch, grain, highlights: v
 void Dering(FinishState& f);         // ordinary bursts: no ringing of the notch beside very strong edges
 void BracketEdges(FinishState& f);   // exposure brackets
 
+// Look's check for the GPU chain (nodes/post_chain): the tile's mean of one colour before and after
+bool LookBroke(double before, double after);
+
 void FinishLook(const float* z, float* x, int H, int W, const SolveParams& prm, const float* noise_scale, const float* shadow);   // CPU twin of v2_fin.comp
 }  // namespace fin
 }  // namespace lkrv2

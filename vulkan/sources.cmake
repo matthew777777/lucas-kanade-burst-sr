@@ -4,7 +4,7 @@
 set(V2_HOST "")
 foreach(f v2_config v2_debug v2_dualgreen v2_model v2_pipeline v2_seed v2_shaders v2_state
           nodes/bracket_check nodes/camera_model nodes/clip_floor nodes/contrast nodes/fine_align nodes/fine_pattern nodes/frame_check
-          nodes/grain nodes/image_step nodes/motion_step nodes/output_passes nodes/reference_check nodes/ring_floor nodes/safety
+          nodes/grain nodes/image_step nodes/motion_step nodes/output_passes nodes/post_chain nodes/reference_check nodes/ring_floor nodes/safety
           nodes/seed_average nodes/shrink nodes/start_image nodes/top_cut nodes/weights_out)
   list(APPEND V2_HOST "${V2_DIR}/host/${f}.cpp")
 endforeach()

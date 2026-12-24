@@ -19,6 +19,7 @@
 
 #include "lkrl_blocksearch.h"
 #include "lkrl_capture_gate.h"
+#include "lkrl_progress.h"
 #include "lkrl_pack.h"
 #include "lkrl_host.h"
 #include "lkrl_gpulk.h"
@@ -438,7 +439,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
   if (prm.sharpest_ref && !prm.paper_parity && K > 1 && !holdout && !hdr) {
     std::vector<double> sharp(size_t(K), 0.0);
     std::vector<std::thread> pool;
-    const int nthr = std::max(1, std::min(K, int(std::thread::hardware_concurrency()) / 2));
+    const int nthr = prm.battery_saver ? 1 : std::max(1, std::min(K, int(std::thread::hardware_concurrency()) / 2));
     for (int tt = 0; tt < nthr; ++tt)
       pool.emplace_back([&, tt] {
         for (int k = tt; k < K; k += nthr) {
@@ -671,7 +672,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     // ran in 2 rounds on the 8-core phone, ~0.75 s serial before any GPU work). LKRL_COARSE_THR overrides.
     static const int coarse_thr = std::getenv("LKRL_COARSE_THR") ? std::atoi(std::getenv("LKRL_COARSE_THR")) : 0;
     const int ncpu = std::max(1, int(std::thread::hardware_concurrency()));
-    const int nthr = std::max(1, std::min(K - 1, coarse_thr > 0 ? coarse_thr : std::max(1, ncpu - 1)));
+    const int nthr = prm.battery_saver ? 1 : std::max(1, std::min(K - 1, coarse_thr > 0 ? coarse_thr : std::max(1, ncpu - 1)));
     std::vector<std::vector<PhasePeak>> phase;
     std::vector<float> guides;
     // The full sensor contains context outside a crop that can break a
@@ -1004,8 +1005,9 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
     if (err) *err = "dense replay requires equal exposures and one field per tile";
     return false;
   }
-  int nwork = std::max(1, std::min<int>(prm.workers, int(jobs.size())));
-  if (prm.solver_budget_mb > 0) {
+  const TileProgressScope tile_scope;
+  int nwork = prm.battery_saver ? 1 : std::max(1, std::min<int>(prm.workers, int(jobs.size())));
+  if (prm.solver_budget_mb > 0 && nwork > 1) {
     // 11 HR float planes x 3 colours + 13 LR float buffers per frame (lkr_solver.cpp cache).
     const double hr = 3.0 * HN * HN, lr = double(K) * n * n;
     const double per_mb = (hr * 44.0 + lr * 52.0) / (1024.0 * 1024.0);
@@ -1433,7 +1435,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       o.load_ms = tl1 - tl0;
     };
     static const bool prefetch_env = std::getenv("LKRL_NO_PREFETCH") == nullptr;
-    const bool prefetch = prefetch_env && !gpu_lk;   // the GPU LK would share this worker's queue
+    const bool prefetch = prefetch_env && !gpu_lk && !prm.battery_saver;   // the GPU LK would share this worker's queue
     // Lag-1 tile pipeline (NPU prior): see solveBegin / solveEnd.
     struct InFlight { size_t ji = 0; bool ok = false, live = false; PendingPtr pend; double solve_ms = 0, prep_ms = 0, load_ms = 0; std::vector<float> yk; };
     const bool lag = !sp.no_prior && (PriorEnabled() || sp.npu_denoise || NpuDenoiseEnabled()) && !std::getenv("LKRL_PRIOR_NOLAG");
@@ -1472,6 +1474,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
         pending.erase(pending.begin());
         ++ticket;
       }
+      TileProgressScope::done(size_t(ticket), jobs.size());
       S.ms_blend += now_ms() - t_blend;
       cv.notify_all();
       l.unlock();
@@ -1486,6 +1489,7 @@ bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H, c
       Prepared& cur = bufs[cb];
       if (cur.ji >= jobs.size()) break;
       capture_gate().checkpoint();   // a photo being captured goes first
+      if (prm.battery_saver) std::this_thread::sleep_for(std::chrono::milliseconds(3));
       if (cur.fail) { std::lock_guard<std::mutex> l(mu); failed = true; fail_msg = "gpu lk"; cv.notify_all(); return; }
       const size_t jn = next.fetch_add(1);
       const bool have_next = jn < jobs.size();

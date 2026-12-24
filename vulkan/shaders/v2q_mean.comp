@@ -21,8 +21,12 @@ layout(push_constant) uniform MeanParams {   // same block in the C++ host: v2_p
   float unused5;
 } pc;
 #include "v2q_common.glsl"
+#ifndef COV   // COV: the coverage; else an image
+#undef HR4
+#define HR4 vec4
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 2) readonly buffer IB { vec4 v[]; };
+layout(std430, binding = 2) readonly buffer IB { HR4 v[]; };
 layout(std430, binding = 3) buffer OB { float o[]; };
 shared float sh[64];
 void main() {
@@ -33,7 +37,7 @@ void main() {
     vec4 s = vec4(0.0);
     for (int dy = 0; dy < 4; dy += 2)
       for (int dx = 0; dx < 4; dx += 2)
-        if (X + dx < WW && Y + dy < HH) s += v[hrQuad(c, Y + dy, X + dx)];
+        if (X + dx < WW && Y + dy < HH) s += vec4(v[hrQuad(c, Y + dy, X + dx)]);
     float t = subgroupAdd(s.x + s.y + s.z + s.w);
     if (subgroupElect()) sh[gl_SubgroupID] = t;
     barrier();

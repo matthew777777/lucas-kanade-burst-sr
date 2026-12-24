@@ -17,12 +17,12 @@ TileState::TileState(lkrl::Gpu& gpu_, const Model& model_, int h_, int w_, int K
   raw.Alloc(gpu, SampleBytes(), true);
   image.Alloc(gpu, ImageBytes());
   previous.Alloc(gpu, ImageBytes(), true);
-  coverage.Alloc(gpu, ImageBytes(), true);
+  coverage.Alloc(gpu, SumBytes(), true);
   weight_g2.Alloc(gpu, SampleBytes());
   weight.Alloc(gpu, SampleBytes(), true);      // weight and predicted are read on the host after the solve
   weighted_residual.Alloc(gpu, SampleBytes());
   predicted.Alloc(gpu, SampleBytes(), true);
-  residual.Alloc(gpu, SampleBytes());
+  residual.Alloc(gpu, SampleBytes(), true);
   SetExposure(nullptr);
 }
 
@@ -42,14 +42,20 @@ void TileState::WriteImage(lkrl::Buffer& b, const float* planar) const {
     }
 }
 
-void TileState::ReadImage(const lkrl::Buffer& b, float* planar) const {
-  const float* o = b.as<float>();
+namespace {
+template <class T> void Unpack(const T* o, int H, int W, float* planar) {   // quads -> planar
   for (int c = 0; c < 3; ++c)
     for (int Y = 0; Y < H; Y += 2) {
       float* r0 = planar + (size_t(c) * H + Y) * W;
       float* r1 = r0 + W;
       for (int X = 0; X < W; X += 2, o += 4) { r0[X] = o[0]; r0[X + 1] = o[1]; r1[X] = o[2]; r1[X + 1] = o[3]; }
     }
+}
+}  // namespace
+
+void TileState::ReadImage(const lkrl::Buffer& b, float* planar) const { Unpack(b.as<float>(), H, W, planar); }
+void TileState::ReadCoverage(float* planar) const {
+  if (half) Unpack(coverage.as<__fp16>(), H, W, planar); else Unpack(coverage.as<float>(), H, W, planar);
 }
 
 void TileState::FillSamples(lkrl::Buffer& b, float v) const {
@@ -76,10 +82,10 @@ std::string TileState::Profile() const {
   return r;
 }
 
-Pass::Pass(TileState& t, const char* node, const char* shader, int bindings, size_t push_bytes, int scale)
+Pass::Pass(TileState& t, const char* node, const char* shader, int bindings, size_t push_bytes, int scale, uint32_t sampled, uint32_t stored)
     : name(std::string(node) + "/" + shader), t_(t) {
   const ShaderCode& c = FindShader(shader, scale ? scale : t.s, t.half);
-  pipe_ = t.gpu.pipeline(c.code, c.bytes, uint32_t(bindings), uint32_t(push_bytes));
+  pipe_ = t.gpu.pipeline(c.code, c.bytes, uint32_t(bindings), uint32_t(push_bytes), sampled, stored);
   t.passes.push_back(this);
 }
 }  // namespace lkrv2

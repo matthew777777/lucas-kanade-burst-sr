@@ -21,6 +21,7 @@ layout(push_constant) uniform FrameCheckParams {   // same block in the C++ host
   float tau;   // limit of the energy test, 0 = first round
   float noise_a;   // noise variance = noise_a x value + noise_b
   float noise_b;
+  float level;   // v2q_conss.comp: noise_a x level of the data weights + noise_b
 } pc;
 #include "v2q_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;

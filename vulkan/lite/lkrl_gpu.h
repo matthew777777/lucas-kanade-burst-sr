@@ -34,6 +34,9 @@ struct Buffer {
   size_t bytes = 0;
   bool cached = false;      // host-cached memory (CPU reads fast); may be non-coherent
   bool coherent = true;
+  // Gpu::image: a 2D array image in place of the buffer (buf and map stay null), read through a sampler or written as a storage image
+  VkImage img = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
   template <class T> T* as() const { return static_cast<T*>(map); }
 };
 
@@ -44,6 +47,7 @@ struct Pipeline {
   mutable VkPipeline pipe = VK_NULL_HANDLE;   // null until the first dispatch when made with Gpu::lazyPipelines on
   uint32_t nbind = 0;
   uint32_t push = 0;
+  uint32_t sampled = 0, stored = 0;   // bit i: binding i is a sampled / a storage image
   bool lazy = false;
   bool made() const { return pipe != VK_NULL_HANDLE || lazy; }   // usable (compiled, or will be on first use)
 };
@@ -82,12 +86,20 @@ class Gpu {
   // Empty Buffer when the device lacks VK_ANDROID_external_memory_android_hardware_buffer. free() releases it.
   Buffer importAhwb(void* ahardware_buffer, size_t bytes);
   void free(Buffer& b);
+  // A device-only image, always in the GENERAL layout (the full barrier after each dispatch covers it). Empty on failure.
+  // Mali's texture unit works beside its load/store unit, which bounds the buffer passes: textureGather reads 4 exact texels at once.
+  Buffer image(uint32_t w, uint32_t h, uint32_t layers, VkFormat format);
+  // One memory seen as a buffer (written, a whole vec4 = 4 texels per store) and as a linear 2D texture (read through the texture unit):
+  // storage images take one store per texel. Row pitch in bytes. Vulkan "Memory Aliasing": a linear image in the GENERAL layout and a
+  // buffer read the same bytes the same way. Empty where the device cannot sample linear images of this format.
+  Buffer linearTexture(uint32_t w, uint32_t h, VkFormat format, size_t* row_pitch);
   // Runs f when this Gpu goes away, while the device still works: for objects that outlive a merge but hold this
   // Gpu's buffers (LK-R v2's tile graphs). Whatever is still allocated after that is freed and reported by ~Gpu:
   // memory left to vkDestroyDevice stays with the process on Mali.
   void atDestroy(std::function<void()> f) { at_destroy_.push_back(std::move(f)); }
 
-  Pipeline pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, uint32_t push_bytes);
+  Pipeline pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, uint32_t push_bytes,
+                    uint32_t sampled = 0, uint32_t stored = 0);
   // On: pipeline() leaves the shader compile to the first dispatch (a graph with ~100 shaders uses ~30 of them per schedule).
   bool lazyPipelines = false;
   bool bad_pipe_ = false;   // a shader failed to compile at its first dispatch
@@ -142,6 +154,10 @@ class Gpu {
   std::vector<std::function<void()>> at_destroy_;
   std::unordered_map<VkBuffer, Buffer> live_;           // everything alloc / importAhwb handed out
   std::unordered_map<VkPipeline, Pipeline> live_pipes_;
+  std::unordered_map<VkImage, Buffer> live_images_;
+  std::vector<VkImage> new_images_;   // not yet in the GENERAL layout
+  VkSampler nearest_ = VK_NULL_HANDLE;
+  void layoutNewImages();
   std::vector<Buffer> noncoherent_;   // flushed before / invalidated after each submit
   uint64_t ndispatch_ = 0;
   VkQueryPool qpool_ = VK_NULL_HANDLE;

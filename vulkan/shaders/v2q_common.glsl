@@ -11,16 +11,23 @@
 // HF: the per-sample planes W, R, fwd, res, resr as half floats (2026-12-22; these passes are limited by memory bandwidth: 12 / 16 / 24
 // bytes per sample took 12 / 18 / 25 ms on Mali-G615, 6.3 GB/s each). Residuals are stored x RSC: 0 marks an invalid sample, and a
 // driver may flush half denormals (< 6e-5) to it. CLIP1: y rebuilt as fwd - res is only good to a half float's step at 1.
+// Also the image sums U^T W and U^T R (HR4, 2026-12-23): they are added up in half floats on the phone anyway.
 #ifdef HF
 #extension GL_EXT_shader_16bit_storage : require
+#define HR4 f16vec4
 #define LR1 float16_t
 #define LR4 f16vec4
 #define RSC 64.0
+#define EXACT0 6.2e-5   // v2q_datav VAR 4
+#define SEEN(r) greaterThan(abs(r), vec3(6.4e-5))   // evidence in its residuals
 #define CLIP1 0.998
 #else
+#define HR4 vec4
 #define LR1 float
 #define LR4 vec4
 #define RSC 1.0
+#define EXACT0 0.0
+#define SEEN(r) notEqual(r, vec3(0.0))
 #define CLIP1 1.0
 #endif
 #ifndef S

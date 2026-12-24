@@ -28,7 +28,8 @@ CheckParams ReferenceCheck::Params(const TileState& t) const {
 void ReferenceCheck::Run(TileState& t, GpuBuffer& val, GpuBuffer& spr, int mode) {
   CheckParams r = Params(t);
   r.mode |= mode;
-  gate_quad_({&t.cells, &t.gain, &t.residual, &t.predicted, &val}, r, (t.w / 2 + 7) / 8, (t.h / 2 + 7) / 8);
+  if (t.slim && !gate_slim_) gate_slim_ = std::make_unique<Pass>(t, "reference_check", "gates", 5);
+  (t.slim ? *gate_slim_ : gate_quad_)({&t.cells, &t.gain, &t.residual, t.slim ? &t.raw : &t.predicted, &val}, r, (t.w / 2 + 7) / 8, (t.h / 2 + 7) / 8);
   r.mode |= kModeDilate;
   gate({&t.cells, &t.gain, &t.residual, &t.predicted, &val, &spr}, r, Groups(t.w, 16), Groups(t.h, 16));
 }

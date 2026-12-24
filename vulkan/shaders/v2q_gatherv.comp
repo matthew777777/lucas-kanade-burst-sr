@@ -27,11 +27,11 @@ layout(push_constant) uniform GatherParams {   // same block in the C++ host: v2
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 2) readonly buffer RB { LR4 R[]; };
 layout(std430, binding = 2) readonly buffer RBF { LR1 Rf[]; };
-layout(std430, binding = 3) writeonly buffer GO { vec4 gout[]; };
+layout(std430, binding = 3) writeonly buffer GO { HR4 gout[]; };
 #ifdef DUAL
 layout(std430, binding = 4) readonly buffer RB2 { LR4 R2[]; };
 layout(std430, binding = 4) readonly buffer RB2F { LR1 R2f[]; };
-layout(std430, binding = 5) writeonly buffer GO2 { vec4 gout2[]; };
+layout(std430, binding = 5) writeonly buffer GO2 { HR4 gout2[]; };
 #endif
 // Torn field: the cells that really land on an 8 x 8 output block (Graph::buildLanding); even = smooth, search by the inverse warp
 layout(std430, binding = 6) readonly buffer LB_ { uint land[]; };
@@ -142,8 +142,8 @@ void main() {
   }
   const float sc = 1.0 / float(S * S);
   int n = hrQuad(0, Y0, X0), P = (HH >> 1) * (WW >> 1);
-  gout[n] = vec4(g0) * sc; gout[n + P] = vec4(g1) * sc; gout[n + 2 * P] = vec4(g2) * sc;
+  gout[n] = HR4(vec4(g0) * sc); gout[n + P] = HR4(vec4(g1) * sc); gout[n + 2 * P] = HR4(vec4(g2) * sc);
 #ifdef DUAL
-  gout2[n] = vec4(h0) * sc; gout2[n + P] = vec4(h1) * sc; gout2[n + 2 * P] = vec4(h2) * sc;
+  gout2[n] = HR4(vec4(h0) * sc); gout2[n + P] = HR4(vec4(h1) * sc); gout2[n + 2 * P] = HR4(vec4(h2) * sc);
 #endif
 }

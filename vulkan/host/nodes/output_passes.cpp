@@ -53,8 +53,14 @@ bool OutputPasses::Run(TileState& t) {
   GpuBuffer &x = t.previous, &z = t.image;
   auto f = t.Params<GridFilterParams>();
   f.order = t.s == 2 && (on & 1) ? order_ : 0;
-  f.mode = 0; grid_({&t.cells, &t.gain, &x, &z, &x}, f, gx, gy, 3);
-  f.mode = 1; grid_({&t.cells, &t.gain, &z, &x, &z}, f, gx, gy, 3);
+  if (t.W % 4 == 0 && (f.order == 1 || f.order % 2 == 0)) {
+    if (!grid_block_) grid_block_ = std::make_unique<Pass>(t, name, "finv", 4);
+    f.mode = 0; (*grid_block_)({&t.cells, &t.gain, &x, &z}, f, Groups(t.W / 4, 8), Groups(t.H / 2, 8), 3);
+    f.mode = 1; (*grid_block_)({&t.cells, &t.gain, &z, &x}, f, Groups(t.W / 4, 8), Groups(t.H / 2, 8), 3);
+  } else {
+    f.mode = 0; grid_({&t.cells, &t.gain, &x, &z, &x}, f, gx, gy, 3);
+    f.mode = 1; grid_({&t.cells, &t.gain, &z, &x, &z}, f, gx, gy, 3);
+  }
   t.output_planar = true;
   if (!(on & 30)) return true;
   const size_t HW = size_t(t.H) * t.W;

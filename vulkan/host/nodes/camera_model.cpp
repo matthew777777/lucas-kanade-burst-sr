@@ -143,9 +143,41 @@ CameraModel::CameraModel(TileState& t, MotionField& motion)
   gather1d_ = std::make_unique<Pass>(t, "camera", "gather1d", 6);
 }
 
+bool CameraModel::Textured() {
+  if (textured_ < 0) {
+    textured_ = t_.cfg.textures && (BlockForm() || MeanForm()) && image_tex.Texture(t_.gpu, t_.W, 3 * t_.H, &pitch_) && reference_tex.Texture(t_.gpu, t_.W, 3 * t_.H, &pitch_) && pitch_ % 16 == 0;
+    if (textured_) {
+      to_image_ = std::make_unique<Pass>(t_, "camera", "toimg", 4, sizeof(ToImageParams));
+      datav0t_ = std::make_unique<Pass>(t_, "camera", "datav0t", 6, 48, 0, 1u << 2);
+    }
+  }
+  return textured_ > 0;
+}
+
+void CameraModel::ToImage(const lkrl::Buffer& planes, lkrl::Buffer& image) const {
+  auto p = t_.Params<ToImageParams>();
+  p.pitch = int(pitch_ / 16);
+  (*to_image_)({&t_.cells, &t_.gain, &planes, &image}, p, Groups(t_.W / 4, 8), Groups(t_.H / 2, 8));
+}
+
+const lkrl::Buffer& CameraModel::ImageTex(const lkrl::Buffer& planes) {
+  if (!image_fresh) ToImage(planes, image_tex);
+  image_fresh = true;
+  return image_tex;
+}
+
+const lkrl::Buffer& CameraModel::ReferenceTex(const lkrl::Buffer& planes) {
+  if (!reference_fresh) ToImage(planes, reference_tex);
+  reference_fresh = true;
+  return reference_tex;
+}
+
 void CameraModel::Residual(lkrl::Buffer& img, lkrl::Buffer& wt) {
   const auto p = t_.Params<DataParams>();
-  if (BlockForm()) PerSampleBlock(datav0_, {&t_.cells, &t_.gain, &img, &t_.raw, &wt, &t_.weighted_residual}, p);
+  if (Textured()) {
+    ImageTex(img);
+    PerSampleBlock(*datav0t_, {&t_.cells, &t_.gain, &image_tex, &t_.raw, &wt, &t_.weighted_residual}, p);
+  } else if (BlockForm()) PerSampleBlock(datav0_, {&t_.cells, &t_.gain, &img, &t_.raw, &wt, &t_.weighted_residual}, p);
   else PerSample(data0_, {&t_.cells, &t_.gain, &img, &t_.raw, &wt, &t_.weighted_residual}, p);
 }
 
@@ -167,6 +199,11 @@ void CameraModel::Transpose(lkrl::Buffer& in, lkrl::Buffer& out) {
   if (t_.s == 2) {
     const bool q = Bayer2x();
     lkrl::Buffer& at = Positions();
+    if (q && t_.H % 4 == 0) {
+      if (!gather_tall_) gather_tall_ = std::make_unique<Pass>(t_, "camera", "gatherwt", 8);
+      (*gather_tall_)({&t_.cells, &t_.gain, &in, &out, &out, &out, &motion_.landing, &at}, p, Groups(t_.W / 4, 8), Groups(t_.H / 4, 8));
+      return;
+    }
     (q ? gatherw_ : gatherv_)({&t_.cells, &t_.gain, &in, &out, &out, &out, &motion_.landing, &at}, p, (t_.W / (q ? 4 : 2) + 7) / 8, (t_.H / 2 + 7) / 8);
     return;
   }
@@ -187,7 +224,7 @@ void CameraModel::Transpose(lkrl::Buffer& in, lkrl::Buffer& out, lkrl::Buffer& i
 }
 
 GpuBuffer& CameraModel::Gathered() {
-  if (!gathered_.ready()) gathered_.Alloc(t_.gpu, t_.ImageBytes());
+  if (!gathered_.ready()) gathered_.Alloc(t_.gpu, t_.SumBytes());
   return gathered_;
 }
 
@@ -200,7 +237,7 @@ void CameraModel::Coverage() {
 
 lkrl::Buffer& CameraModel::FullCoverage() {
   if (!full_coverage_.ready()) {
-    full_coverage_.Alloc(t_.gpu, t_.ImageBytes());
+    full_coverage_.Alloc(t_.gpu, t_.SumBytes());
     ones_.Alloc(t_.gpu, t_.weight.bytes, true);
     t_.FillSamples(ones_, 1.0f);
   }

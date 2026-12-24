@@ -15,6 +15,7 @@ class MotionStep : public Node {
   CameraModel& camera_;
   MotionField& motion_;
   Pass sums_;
+  std::unique_ptr<Pass> sums_means_;   // CameraModel::MeanForm
   const int groups_;       // workgroups per frame: each leaves 27 partial sums
   GpuBuffer partial_;
 };

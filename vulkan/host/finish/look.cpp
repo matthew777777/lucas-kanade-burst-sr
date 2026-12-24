@@ -123,6 +123,8 @@ bool GpuFinish(Gpu* gpu_, const float* z, std::vector<float>* x, int H, int W, c
 }
 }  // namespace
 
+bool LookBroke(double before, double after) { return !(std::abs(after - before) <= 0.005 + 0.25 * std::abs(before)); }
+
 void Look(FinishState& f) {
   const SolveParams& prm = *f.a.prm;
   const std::vector<float>& z = *f.z;
@@ -172,7 +174,7 @@ void Look(FinishState& f) {
       for (int c = 0; c < 3; ++c) {
         before[c] /= n;
         after[c] /= n;
-        fin_done &= std::abs(after[c] - before[c]) <= 0.005 + 0.25 * std::abs(before[c]);
+        fin_done &= !LookBroke(before[c], after[c]);
       }
       if (!fin_done)
         LKRA_LOG("finish: RGB means %.4f %.4f %.4f -> %.4f %.4f %.4f, CPU path",

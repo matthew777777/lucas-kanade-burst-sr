@@ -16,12 +16,11 @@ namespace lkrv2 {
 // samples; flooring them channel by channel painted a coarse red / purple pattern (low-frequency chroma error 4.0 -> 0.5e-3
 // without). A speck stands far above the local median on the bright side only: (max - median) / (median - min + 2 sd) over the
 // channel's 5 x 5 samples, floor faded in from LKRV2_RINGPEAK = lo,hi (3,6).
-bool RingFloorNode::Run(TileState& t) {
+void RingFloorNode::Floors(const TileState& t) {
   const float ringk = t.cfg.ring_k;
-  std::vector<float>& out = *t.out;
-  const int s2 = t.s, H = t.H, W = t.W;
-  const size_t HWp = size_t(H) * W, n = size_t(t.h) * t.w;
-  std::vector<float> fl(3 * n);   // per LR pixel and channel: floor
+  const size_t n = size_t(t.h) * t.w;
+  std::vector<float>& fl = floors_;
+  fl.resize(3 * n);
   const float rna = t.noise_a, rnb = t.noise_b;
   std::vector<float> mr(size_t(t.w) * 4);
   for (int i = 0; i < t.h; ++i) {
@@ -64,6 +63,13 @@ bool RingFloorNode::Run(TileState& t) {
       }
     }
   }
+}
+
+bool RingFloorNode::Run(TileState& t) {
+  std::vector<float>& out = *t.out;
+  const int s2 = t.s, H = t.H, W = t.W;
+  const size_t HWp = size_t(H) * W, n = size_t(t.h) * t.w;
+  const std::vector<float>& fl = floors_;
   const float plo = t.cfg.ring_lo, phi = t.cfg.ring_hi;
   std::vector<float> pk(3 * n, -1.0f);   // speck strength, computed only where the floor would act
   auto speck = [&](int ch, int i, int j) {

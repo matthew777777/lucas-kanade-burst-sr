@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "image_step.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace lkrv2 {
@@ -9,10 +10,28 @@ ImageStep::ImageStep(TileState& t, CameraModel& camera, ReferenceCheck& referenc
     : Node("image_step"), camera_(camera), reference_(reference), check_(check), seed_(seed), plain_(t, name, "gatherz", 6), spread_(t, name, "cdv", 8),
       unalias_(t, name, "unalias", 7) {}
 
+void ImageStep::Spread(TileState& t, const SpreadParams& u, const lkrl::Buffer& x, const lkrl::Buffer& full, const lkrl::Buffer& off) {
+  const int gx = (t.W / 2 + 7) / 8, gy = (t.H / 2 + 7) / 8;
+  const GpuBuffer& gathered = camera_.Gathered();
+  if (t.s == 1) {   // two steps per tile, each along another image: nothing to keep
+    spread_({&t.cells, &t.gain, &gathered, &t.image, &x, &t.coverage, &full, &off}, u, gx, gy);
+    return;
+  }
+  if (!spread_stats_) {
+    spread_statistics_ = std::make_unique<Pass>(t, name, "cdst", 5);
+    spread_stats_ = std::make_unique<Pass>(t, name, "cdvs", 10);
+    statistics_.Alloc(t.gpu, size_t(t.H / 2) * (t.W / 2) * 4 * (t.half ? 8 : 16));
+    luma_.Alloc(t.gpu, size_t(t.H / 2) * (t.W / 2) * 16);
+  }
+  if (statistics_of_ != &x) (*spread_statistics_)({&t.cells, &t.gain, &x, &statistics_, &luma_}, u, gx, gy);
+  statistics_of_ = &x;
+  (*spread_stats_)({&t.cells, &t.gain, &gathered, &t.image, &x, &t.coverage, &full, &off, &statistics_, &luma_}, u, gx, gy);
+}
+
 bool ImageStep::Run(TileState& t) {
   const bool have = camera_.residual_ready && camera_.gathered_ready;
   if (!camera_.residual_ready) camera_.Residual(t.image, t.weight);
-  camera_.residual_ready = camera_.gathered_ready = false;
+  camera_.residual_ready = camera_.gathered_ready = camera_.image_fresh = false;
   const int gx = (t.W / 2 + 7) / 8, gy = (t.H / 2 + 7) / 8;
   if (!t.spread) {
     auto u = t.Params<GatherParams>();
@@ -29,7 +48,7 @@ bool ImageStep::Run(TileState& t) {
   // only after the last weights: earlier the pull towards the (aliased) reference image was taken as evidence against good frames
   const bool pull = t.pull > 0 && seed_.has_reference && (!t.consistency || check_.Done(t));
   if (!pull) {
-    spread_({&t.cells, &t.gain, &gathered, &t.image, &t.previous, &t.coverage, &t.coverage, &t.coverage}, u, gx, gy);
+    Spread(t, u, t.previous, t.coverage, t.coverage);
     return true;
   }
   u.mode |= 4 << 8 | int(10 * t.opt.pull_frames + 0.5f) << 16;
@@ -43,8 +62,13 @@ bool ImageStep::Run(TileState& t) {
   }
   u.mu_or_pull = -t.pull / float(t.K) - (check_.restart_due ? 1e4f : 0.0f);
   check_.restart_due = false;
-  const lkrl::Buffer& off = reference_.last_spread.ready() ? reference_.last_spread : reference_.spread.ready() ? reference_.spread : t.coverage;   // where the solve is off the reference
-  spread_({&t.cells, &t.gain, &gathered, &t.image, &seed_.reference, &t.coverage, &full, &off}, u, gx, gy);
+  const bool checked = reference_.last_spread.ready() || reference_.spread.ready();
+  if (!checked && !everywhere_.ready()) {
+    everywhere_.Alloc(t.gpu, size_t(t.h) * t.w * 4);
+    std::fill_n(everywhere_.as<float>(), size_t(t.h) * t.w, 1.0f);
+  }
+  const lkrl::Buffer& off = reference_.last_spread.ready() ? reference_.last_spread : checked ? reference_.spread : everywhere_;   // where the solve is off the reference
+  Spread(t, u, seed_.reference, full, off);
   return true;
 }
 }  // namespace lkrv2

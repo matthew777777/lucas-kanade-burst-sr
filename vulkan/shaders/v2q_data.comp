@@ -28,8 +28,18 @@ layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_p
 #ifndef VAR
 #define VAR 0
 #endif
+#if VAR == 12   // VAR 2 at 2x from the image of 2 x 2 means (v2q_toimg.comp)
+#undef VAR
+#define VAR 2
+#define TEXZ
+#endif
 layout(local_size_x = 16, local_size_y = 16) in;
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
 layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
 layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
 #if VAR == 0
 layout(std430, binding = 4) readonly buffer WB { LR1 wsq[]; };

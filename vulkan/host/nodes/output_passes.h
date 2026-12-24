@@ -16,6 +16,7 @@ class OutputPasses : public Node {
 
  private:
   Pass grid_, tensor_, blur_, long_edges_, dashes_, axis_lines_, chroma_;
+  std::unique_ptr<Pass> grid_block_;   // 4 x 2 pixels per thread
   GpuBuffer tensor_a_, tensor_b_, pick_, moments_;
   int order_ = 1;
 };

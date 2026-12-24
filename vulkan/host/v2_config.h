@@ -37,6 +37,7 @@ struct Config {
   std::string schedule;          // LKRV2_SCHED: replaces every schedule; empty = own
   bool own_eta = false;          // LKRV2_ETA given: the model's step sizes (already overridden by it) also with frame consistency weights
   bool half = true;              // LKRV2_HF=0: full-float sample planes
+  bool textures = true;          // LKRV2_TEX=0: the passes that read the image through the texture unit use plain buffers instead (same values)
   bool split = true;             // LKRV2_SPLIT=0: one submission per stage instead of one per image step
   int first_round = 0;           // LKRV2_CONSFROM: first weight round (1 = no round with all frames)
   float restart_limit = 1.0f;    // LKRV2_RESTTH: limits of the last round's check x this
@@ -66,6 +67,7 @@ struct Config {
   bool pepper = true;            // LKRV2_PEPPER=0
   bool clip_floor = true;        // LKRV2_CLIPFLOOR=0
   float ring_k = 1.0f, ring_lo = 3.0f, ring_hi = 6.0f;         // LKRV2_RINGFLOOR (0 = off), LKRV2_RINGPEAK "lo,hi"
+  int post = 3;                  // LKRV2_POST bits: 1 top cut to texture add-back, 2 floors and finish on the GPU (nodes/post_chain); 0 = all on the host
   bool own_finish = true;        // LKRV2_OWNFIN=0: leave the finish to Lite
   // logs and tests
   bool prof = false;             // LKRV2_PROF: GPU ms per node and pass, printed at exit

@@ -71,7 +71,8 @@ void LogReferenceCheck(const TileState& t, const ReferenceCheck& c) {
 
 void LogResidual(const TileState& t) {
   std::vector<float> wh, fh, q;
-  const float *W = t.HostSamples(t.weight, &wh), *f = t.HostSamples(t.predicted, &fh);
+  const float *W = t.HostSamples(t.weight, &wh), *f = t.HostSamples(t.slim ? t.residual : t.predicted, &fh);
+  if (t.slim) { std::vector<float> yh; const float* y = t.HostSamples(t.raw, &yh); for (size_t i = 0; i < fh.size(); ++i) fh[i] = y[i] + fh[i] / 64; }
   for (int k = 0; k < t.K; ++k)
     for (int i = 2; i < t.h - 2; ++i)
       for (int j = 2; j < t.w - 2; ++j) {
@@ -88,7 +89,7 @@ bool AdjointTest(TileState& t_, const MotionField& motion) {
   const int h = t_.h, w = t_.w, s = t_.s, K = t_.K, H = t_.H, W = t_.W;
   const size_t HW = size_t(H) * W;
   lkrl::Buffer hd = g.alloc(3 * HW * 4, true), hw = g.alloc(t_.SampleBytes(), true);
-  g.copy(t_.coverage, hd, 3 * HW * 4); g.copy(t_.weight, hw, t_.SampleBytes());
+  g.copy(t_.coverage, hd, t_.SumBytes()); g.copy(t_.weight, hw, t_.SampleBytes());
   if (!g.submit()) return false;
   std::vector<double> t(3 * HW, 0.0);
   std::vector<float> wide;

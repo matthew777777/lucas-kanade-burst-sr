@@ -27,15 +27,15 @@ layout(push_constant) uniform RestartParams {   // same block in the C++ host: v
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
 layout(std430, binding = 3) readonly buffer XB { vec4 x[]; };
-layout(std430, binding = 4) readonly buffer DB { vec4 d[]; };
-layout(std430, binding = 5) readonly buffer D1B { vec4 d1[]; };
+layout(std430, binding = 4) readonly buffer DB { HR4 d[]; };
+layout(std430, binding = 5) readonly buffer D1B { HR4 d1[]; };
 layout(std430, binding = 6) writeonly buffer OB { vec4 o[]; };
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
   if (p.x >= n.x || p.y >= n.y) return;
   int P = n.x * n.y, i = p.y * n.x + p.x;
   vec4 y0 = 0.25 * x[i] + 0.5 * x[P + i] + 0.25 * x[2 * P + i], vr = (pc.noise_a * max(y0, 0.0) + pc.noise_b) / pc.level;
-  vec4 k3 = min(d[P + i] / max(d1[P + i], vec4(1e-6)), min(d[i] / max(d1[i], vec4(1e-6)), d[2 * P + i] / max(d1[2 * P + i], vec4(1e-6))));
+  vec4 k3 = min(vec4(d[P + i]) / max(vec4(d1[P + i]), vec4(1e-6)), min(vec4(d[i]) / max(vec4(d1[i]), vec4(1e-6)), vec4(d[2 * P + i]) / max(vec4(d1[2 * P + i]), vec4(1e-6))));
   vec4 rj = clamp((pc.frames_end - float(pc.K) * k3 * vr) / (pc.frames_end - 1.0), 0.0, 1.0);
   float w = max(max(rj.x, rj.y), max(rj.z, rj.w));
   [[unroll]] for (int c = 0; c < 3; ++c) {

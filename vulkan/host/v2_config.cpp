@@ -75,6 +75,7 @@ Config Read() {
   if (const char* e = Env("LKRV2_SCHED")) c.schedule = e;
   c.own_eta = Set("LKRV2_ETA");
   c.half = !Is("LKRV2_HF", '0');
+  c.textures = !Is("LKRV2_TEX", '0');
   c.split = !Is("LKRV2_SPLIT", '0');
   c.first_round = Int("LKRV2_CONSFROM", 0);
   c.restart_limit = Num("LKRV2_RESTTH", 1.0f);
@@ -94,6 +95,7 @@ Config Read() {
   c.demosaic_offset = Num("LKRV2_HGF_OFF", 0.0f);
   c.grid_order = Int("LKRV2_P2N", 0);
   c.top_cut = !Is("LKRV2_TOPCUT", '0');
+  if (const char* e = Env("LKRV2_POST")) c.post = std::atoi(e);
   c.shrink_set = Set("LKRV2_SHRINK");
   if (const char* e = Env("LKRV2_SHRINK")) { float* v = c.shrink; v[1] = 0; std::sscanf(e, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]); }
   c.contrast_set = Set("LKRV2_CR") || Set("LKRV2_CR_1X");

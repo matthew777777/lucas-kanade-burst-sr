@@ -23,6 +23,7 @@
 #include "nodes/image_step.h"
 #include "nodes/motion_step.h"
 #include "nodes/output_passes.h"
+#include "nodes/post_chain.h"
 #include "nodes/reference_check.h"
 #include "nodes/seed_average.h"
 #include "nodes/start_image.h"
@@ -54,12 +55,14 @@ class Pipeline {
   MotionStep motion_step;
   ImageStep image_step;
   OutputPasses output_passes;
+  PostChain post_chain;
   int robust_start = 0;   // TileState's burst: reject from the first weights on (Config::robust_start)
 
  private:
   void Setup(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::vector<float>* weights);
   bool Weights(bool robust);
   bool Step(Node& n);       // runs it if it is on
+  bool posted_ = false;     // this tile's image steps run in post_chain
   SubLaps laps_;
   TopCutNode top_cut_;
   ShrinkNode shrink_;

@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <future>
 
 #include "lkrl_image.h"
 #include "v2_debug.h"
+#include "v2_log.h"
 
 namespace lkrv2 {
 bool FinishTile(const lkrl::TileSolveArgs& a, std::vector<float>& z, std::vector<float>& wt, std::vector<float>* x_out);
@@ -31,9 +33,9 @@ bool SameExposure(const std::vector<float>& e) { return !std::any_of(e.begin(), 
 
 Pipeline::Pipeline(lkrl::Gpu& gpu, const Model& model, const std::string& model_base, int h, int w, int K, int k0, float noise_a, float noise_b, bool half)
     : state(gpu, model, h, w, K, k0, noise_a, noise_b, half), motion(state), camera(state, motion), reference_check(state), start_image(state, model_base),
-      fine_align(state, motion), seed_average(state, camera, motion), frame_check(state, camera, motion, reference_check, fine_pattern),
+      fine_align(state, camera, motion), seed_average(state, camera, motion), frame_check(state, camera, motion, reference_check, fine_pattern),
       bracket_check(state, camera, reference_check), motion_step(state, camera, motion), image_step(state, camera, reference_check, frame_check, seed_average),
-      output_passes(state) {}
+      output_passes(state), post_chain(state) {}
 
 bool Pipeline::WantsHalf(const Model& model, const lkrl::TileSolveArgs& a) {
   const Config& c = GetConfig();
@@ -133,7 +135,7 @@ bool Pipeline::Solve() {
   frame_check.Begin(t);
   camera.residual_ready = false;
   motion.Build();
-  t.gpu.copy(t.image, t.previous, t.ImageBytes());
+  t.gpu.copy(t.image, t.previous, t.ImageBytes()); image_step.SmoothedChanged();
   // Rejection from the first weights on (default since 2026-12-20, purple checkerboard ghost on 133623's road): without it the first Z steps
   // merge every frame, a mover in 16 of 20 frames went into the image between the reference's own samples, the self-check then passed and the
   // later passes could not pull it out.
@@ -156,7 +158,7 @@ bool Pipeline::Solve() {
     } else if (step == 'R') {
       if (!Weights(true)) return false;
     } else if (step == 'P') {
-      t.gpu.copy(t.image, t.previous, t.ImageBytes());
+      t.gpu.copy(t.image, t.previous, t.ImageBytes()); image_step.SmoothedChanged();
     }
   }
   if (t.cfg.adjoint_test && !AdjointTest(t, motion)) return false;
@@ -165,6 +167,7 @@ bool Pipeline::Solve() {
     t.gpu.copy(t.image, t.image_copy, t.ImageBytes());
   }
   if (output_passes.On(t) && !output_passes.Run(t)) return false;
+  if (posted_ && !post_chain.Run(t)) return false;
   return t.gpu.submit();
 }
 
@@ -174,11 +177,16 @@ bool Pipeline::Run(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::v
   laps_.Start();
   auto fail = [&](const char* what) { if (err) *err = std::string("v2 ") + what + ": device error"; return false; };
   Setup(a, out, weights);
+  camera.image_fresh = camera.reference_fresh = false;
   laps_("setup");
   clock(kStageSetup);
   if (!Step(start_image)) return fail("start image");
   if (t.anchor) reference_check.Begin(t, t.start.data(), t.opt.anchor.data());
   clock(kStageStart);
+  posted_ = post_chain.On(t);
+  bool finished = post_chain.Finishes(t);   // then none of the host steps below runs
+  std::future<void> floors, kept;   // host steps that wait for nothing in the solve; their destructors join
+  if (!finished && ring_floor_.On(t)) floors = std::async(std::launch::async, [&] { ring_floor_.Floors(t); });
   if (!Step(fine_pattern)) return fail("fine pattern");
   if (t.cfg.prof && !t.gpu.profiling()) t.gpu.profile(true);
   LogMotion(t);
@@ -196,15 +204,37 @@ bool Pipeline::Run(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::v
   if (t.cfg.gate_log && t.anchor) LogReferenceCheck(t, reference_check);
   clock(kStageSolve);
 
+  if (finished && post_chain.Good(t)) {
+    const float* x = post_chain.result.as<float>();
+    a.x_final->assign(x, x + 3 * size_t(t.H) * t.W);
+    out->clear(); weights->clear();
+    std::memcpy(a.p, motion.affine.map, size_t(a.K) * 24);
+    if (t.cfg.residual_log) LogResidual(t);
+    laps_("read_back");
+    clock(kStageHost);
+    return true;
+  }
+  if (finished) {   // something is wrong with this tile: all host steps, from the solve's output
+    V2LOG("lkr-v2: tile check failed on the GPU, host steps\n");
+    posted_ = false;
+    if (ring_floor_.On(t)) ring_floor_.Floors(t);
+  }
   out->resize(3 * size_t(t.H) * t.W);
-  if (t.output_planar) std::memcpy(out->data(), t.previous.map, out->size() * 4);
+  if (posted_) std::memcpy(out->data(), post_chain.result.map, out->size() * 4);
+  else if (t.output_planar) std::memcpy(out->data(), t.previous.map, out->size() * 4);
   else t.ReadImage(t.previous, out->data());
   laps_("read_back");
   if (t.cfg.residual_log && !t.hdr) LogResidual(t);
-  for (Node* n : std::initializer_list<Node*>{&top_cut_, &shrink_, &contrast_, &grain_, &safety_, &clip_floor_, &ring_floor_})
+  if (weights_out_.On(t)) kept = std::async(std::launch::async, [&] { weights_out_.Run(t); });   // reads GPU planes only, the steps below only `out`
+  if (floors.valid()) floors.get();
+  if (!posted_)
+    for (Node* n : std::initializer_list<Node*>{&top_cut_, &shrink_, &contrast_, &grain_})
+      if (!Step(*n)) return fail(n->name);
+  for (Node* n : std::initializer_list<Node*>{&safety_, &clip_floor_, &ring_floor_})
     if (!Step(*n)) return fail(n->name);
   DumpOutput(t, motion);
-  if (!Step(weights_out_)) return fail("weights");
+  if (kept.valid()) kept.get();
+  laps_("weights_out");
   std::memcpy(a.p, motion.affine.map, size_t(a.K) * 24);
   clock(kStageHost);
   // v2's own tile finishing (2026-12-19): the steps Lite ran on v2 tiles

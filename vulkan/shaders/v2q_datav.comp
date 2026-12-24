@@ -21,23 +21,40 @@ layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_p
   float noise_b;
 } pc;
 #include "v2q_common.glsl"
+#if VAR >= 10   // 10, 13 = VAR 0, 3 with the images read through the texture unit
+#define TEXZ
+#endif
+#define VARN (VAR % 10)   // 4 = 3 for v2q_conss.comp: only the residuals; prediction = raw + residual, the weights follow there
 #define MODE_KEEPR 8388608
 layout(local_size_x = 8, local_size_y = 8) in;
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
 layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
 layout(std430, binding = 3) readonly buffer YB { LR4 y[]; };
-#if VAR == 0
+#if VARN == 0
 layout(std430, binding = 4) readonly buffer WB { LR4 wsq[]; };
 layout(std430, binding = 5) writeonly buffer RO { LR4 R[]; };
 #else
+#if VARN == 3
 layout(std430, binding = 4) writeonly buffer WB { LR4 wsq[]; };
-layout(std430, binding = 5) readonly buffer ZR { vec4 zr[]; };
-layout(std430, binding = 6) writeonly buffer ER { LR4 resr[]; };
 layout(std430, binding = 7) writeonly buffer FO { LR4 fwd[]; };
+#endif
+#ifdef TEXZ
+layout(binding = 5) uniform highp sampler2D zrt;
+#else
+layout(std430, binding = 5) readonly buffer ZR { vec4 zr[]; };
+#endif
+layout(std430, binding = 6) writeonly buffer ER { LR4 resr[]; };
 layout(std430, binding = 8) writeonly buffer EO { LR4 res[]; };
 #endif
 #include "v2q_fwd.glsl"
-#if VAR == 3
+#if VARN >= 3
 #undef ZSRC
+#undef ZTEX
+#define ZTEX zrt
 #define ZSRC zr
 #define zAt zrAt
 #define tapsAt tapsAtR
@@ -64,7 +81,15 @@ void main() {
     [[unroll]] for (int s = 0; s < 4; ++s) { bool ok; v[s] = g * forward(cl, i + t, j + s, ok); in4[s] = ok; }
     vec4 yy = vec4(y[n + t * W4]);
     e = mix(vec4(0.0), v - yy, in4);
-#if VAR == 3
+#if VARN == 4
+    // 0 = outside the image. EXACT0 (v2q_common.glsl) = the image meets the sample exactly (blown out areas: both 1): it keeps its weight
+    // but is no evidence for the checks. Other tiny values stay above it and above the half denormals, which a driver may flush.
+    e *= RSC;
+    vec4 mag = max(abs(e), vec4(6.6e-5));
+    mag = mix(mag, vec4(EXACT0), lessThan(abs(e), vec4(6e-8)));
+    res[n + t * W4] = LR4(mix(vec4(0.0), mix(mag, -mag, lessThan(e, vec4(0.0))), in4));
+    continue;
+#elif VARN == 3
     fwd[n + t * W4] = LR4(v); res[n + t * W4] = LR4(RSC * (e));
     vec4 var = pc.noise_a * max(v, 0.0) + pc.noise_b, act = vec4(lessThan(yy, vec4(1.0)));
     if ((pc.mode & MODE_CENSOR) != 0) act = max(act, 1.0 / (1.0 + exp(-(1.0 - v) / sqrt(max(pc.noise_a + pc.noise_b, 1e-12)))));
@@ -72,14 +97,14 @@ void main() {
     e = mix(vec4(0.0), act * pc.level / var, in4) / (pc.robust_k > 0.0 ? 1.0 + e * e : vec4(1.0));
 #endif
     if (t == 0) { up = e; continue; }
-#if VAR == 0
+#if VARN == 0
     R[q] = LR4(g * (vec4(up.xy, e.xy) * vec4(wsq[q])));
     R[q + 1] = LR4(g * (vec4(up.zw, e.zw) * vec4(wsq[q + 1])));
-#else
+#elif VARN == 3
     wsq[q] = LR4(vec4(up.xy, e.xy)); wsq[q + 1] = LR4(vec4(up.zw, e.zw));
 #endif
   }
-#if VAR == 3
+#if VARN >= 3
   if ((pc.mode & MODE_KEEPR) != 0) return;   // resr still holds this motion's values
   [[dont_unroll]] for (int t = 0; t < 2; ++t) {
     vec4 v;

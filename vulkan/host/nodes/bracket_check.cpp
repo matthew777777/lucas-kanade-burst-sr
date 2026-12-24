@@ -10,6 +10,7 @@ BracketCheck::BracketCheck(TileState& t, CameraModel& camera, ReferenceCheck& re
       rboxq_(t, name, "rboxq", 9) {}
 
 bool BracketCheck::Run(TileState& t) {
+  t.slim = false;
   constexpr int kModeAnchor = 2048;
   constexpr int kModeReferenceAll = 2097152 | 15 << 22;   // v2q_rboxq: reference test on every frame, aliasing-aware
   const Config& cfg = t.cfg;

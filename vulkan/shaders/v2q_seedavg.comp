@@ -22,8 +22,8 @@ layout(push_constant) uniform SeedAvgParams {   // same block in the C++ host: v
 } pc;
 #include "v2q_common.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(std430, binding = 2) readonly buffer NB { vec4 num[]; };
-layout(std430, binding = 3) readonly buffer DB { vec4 den[]; };
+layout(std430, binding = 2) readonly buffer NB { HR4 num[]; };
+layout(std430, binding = 3) readonly buffer DB { HR4 den[]; };
 layout(std430, binding = 4) buffer ZB { vec4 z[]; };                // in: reference demosaic, out: seed
 layout(std430, binding = 5) readonly buffer MB { float mean[]; };
 void main() {
@@ -32,6 +32,6 @@ void main() {
   for (int c = 0; c < 3; ++c) {
     int o = (c * hp + yp) * wp + xp;
     vec4 r = z[o], f = pc.fill * mean[c] * mix(vec4(1e-3), vec4(1.0), lessThan(r, vec4(0.98)));
-    z[o] = (num[o] + f * r) / max(den[o] + f, vec4(1e-20));
+    z[o] = (vec4(num[o]) + f * r) / max(vec4(den[o]) + f, vec4(1e-20));
   }
 }

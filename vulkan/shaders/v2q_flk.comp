@@ -24,7 +24,12 @@ layout(push_constant) uniform FineAlignParams {   // same block in the C++ host:
 } pc;
 #include "v2q_common.glsl"
 layout(local_size_x = 16, local_size_y = 4) in;   // work order as in v2q_data.comp: all frames of a band of rows, then the next band
+#ifdef TEXZ
+layout(binding = 2) uniform highp sampler2D zt;
+#define ZTEX zt
+#else
 layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
+#endif
 layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
 layout(std430, binding = 4) writeonly buffer DO { float dout[]; };   // the shift found (x, y), 0 = not moved; not vec2[]: the Adreno 840 compiler (AOC 7.1.0) crashes on it
 layout(std430, binding = 5) buffer MS { float misfit[]; };
@@ -34,7 +39,11 @@ const float MAX_SHIFT = 1.5;
 bool predict(Cell cl, int i, int j, vec2 d, out vec3 v) {   // value, d/dx, d/dy (LR px)
   int c = dataChannel(i, j);
   v = vec3(0.0);
-#if S == 2 && defined(HF)   // forward()'s box form and its slope: +-1 on the trapezoid's flanks
+#if S == 2 && defined(TEXZ)
+  ivec2 p; vec2 f;
+  if (!meanAt(warp(cl, vec2(j, i) + 0.5) + 2.0 * d, p, f)) return false;
+  v = bilGrad(tapsAt(c, p), f) * vec3(1.0, 2.0, 2.0);
+#elif S == 2 && defined(HF)   // forward()'s box form and its slope: +-1 on the trapezoid's flanks
   ivec2 b; mediump vec4 kx, ky;
   vec2 q = warp(cl, vec2(j, i) + 0.5) + 2.0 * d;
   if (!boxAt(q, b, kx, ky)) return false;

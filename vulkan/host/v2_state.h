@@ -33,10 +33,12 @@ struct GpuBuffer : lkrl::Buffer {
   GpuBuffer() = default;
   GpuBuffer(const GpuBuffer&) = delete;
   GpuBuffer& operator=(const GpuBuffer&) = delete;
-  ~GpuBuffer() { if (map && gpu_) gpu_->free(*this); }
+  ~GpuBuffer() { if ((map || img) && gpu_) gpu_->free(*this); }
   // on_host: the CPU reads it (cached memory)
   void Alloc(lkrl::Gpu& g, size_t n, bool on_host = false) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.alloc(n, on_host); }
-  bool ready() const { return map != nullptr; }
+  // w x h floats: a texture to read that is also a buffer to write (Gpu::linearTexture)
+  bool Texture(lkrl::Gpu& g, int w, int h, size_t* row_pitch) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.linearTexture(uint32_t(w), uint32_t(h), VK_FORMAT_R32_SFLOAT, row_pitch); return ready(); }
+  bool ready() const { return map != nullptr || img != VK_NULL_HANDLE; }
  private:
   lkrl::Gpu* gpu_ = nullptr;
 };
@@ -91,17 +93,19 @@ struct TileState {
   GpuBuffer gain;                          // K
   GpuBuffer raw;                           // the frames
   GpuBuffer image, previous;               // z, the image being solved; x, the last smoothed one (output)
-  GpuBuffer coverage;                      // D = U^T g^2 W
+  GpuBuffer coverage;                      // D = U^T g^2 W (SumBytes)
   GpuBuffer weight, weight_g2;             // W; g^2 W (brackets)
   GpuBuffer weighted_residual;             // R = g W (predicted - raw)
   GpuBuffer predicted, residual;           // g U z; predicted - raw
   GpuBuffer image_copy;                    // keep_image
+  bool slim = false;                       // the last weights kept no `predicted`: it is raw + residual (FrameCheck)
   bool output_planar = false;              // `previous` is planar after the output passes
 
   float WeightLevel() const { return noise_a * (image_level > 0 ? image_level : mean) + noise_b; }
   size_t Samples() const { return size_t(K) * h * w; }
   size_t SampleBytes() const { return Samples() * (half ? 2 : 4); }
   size_t ImageBytes() const { return 3 * size_t(H) * W * 4; }
+  size_t SumBytes() const { return ImageBytes() / (half ? 2 : 1); }   // coverage and gathered sums (HR4 in v2q_common.glsl)
   size_t LrIndex(int k, int i, int j) const { return ((size_t(k) * (h / 2) + i / 2) * (w / 2) + j / 2) * 4 + (i & 1) * 2 + (j & 1); }
   // Push constants with what every shader reads
   template <class P> P Params() const { P p; p.h = h; p.w = w; p.K = K; p.mode = hdr ? kModeGain : 0; return p; }
@@ -109,6 +113,7 @@ struct TileState {
   void SetExposure(const float* e);        // nullptr or all 1 = same exposure
   void WriteImage(lkrl::Buffer& b, const float* planar) const;
   void ReadImage(const lkrl::Buffer& b, float* planar) const;
+  void ReadCoverage(float* planar) const;
   void FillSamples(lkrl::Buffer& b, float v) const;                                    // v = 0 or 1
   const float* HostSamples(const lkrl::Buffer& b, std::vector<float>* tmp) const;      // weight or predicted on the host
 
@@ -119,8 +124,9 @@ struct TileState {
 // One compute shader: its pipeline and a call that names the buffers (bindings 0, 1, ...), the push constants and the workgroups.
 class Pass {
  public:
+  // sampled, stored: bit i = binding i is an image (Gpu::linearTexture)
   // half: take the half-float variant when the tile runs on half floats; scale 0 = the tile's
-  Pass(TileState& t, const char* node, const char* shader, int bindings, size_t push_bytes = 48, int scale = 0);
+  Pass(TileState& t, const char* node, const char* shader, int bindings, size_t push_bytes = 48, int scale = 0, uint32_t sampled = 0, uint32_t stored = 0);
   ~Pass() { t_.gpu.destroy(pipe_); }
   Pass(const Pass&) = delete;
   template <class P>

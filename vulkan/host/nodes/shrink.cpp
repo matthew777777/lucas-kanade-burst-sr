@@ -16,7 +16,7 @@ bool ShrinkNode::Run(TileState& t) {
   static const float nl[2][5] = {{.80f, .23f, .10f, .05f, .03f}, {.72f, .48f, .19f, .09f, .05f}}, nc[2][5] = {{.33f, .08f, .06f, .04f, .04f}, {.27f, .15f, .10f, .07f, .05f}};
   const size_t P = size_t(t.H) * t.W;
   std::vector<float> cov(3 * P), fr(P), tmp(P);
-  t.ReadImage(t.coverage, cov.data());
+  t.ReadCoverage(cov.data());
   // the solve weights each sample by (noise at the tile's level) / (its own noise): undone, so this counts frames
   const float fs = std::max(t.noise_a * (t.image_level > 0 ? t.image_level : t.mean) + t.noise_b, 1e-20f);
   const float* zi = out.data();

@@ -47,7 +47,7 @@ The result is `merged_1x.dng` or `merged_2x.dng`: linear RGB, for any RAW editor
 | `--crop W H X Y` | merge only this part, in sensor pixels |
 | `--name NAME` | output file name |
 
-16 frames of 12.5 MP on an 8 GB Apple M1 take about 10 s at 1x and 35 s at 2x, reading and writing files included, and about 1.2 GB of
+16 frames of 12.5 MP on an 8 GB Apple M1 take about 8 s at 1x and 17 s at 2x, reading and writing files included, and about 1.1 GB of
 memory. If the exposures in a burst differ, it is merged as an exposure bracket (HDR).
 
 ## Python version
@@ -80,7 +80,7 @@ python python/preview.py output/merged_2x.dng merged_2x.png                 # a 
 | `python/hqs_v2.py` | the solve as the papers write it, any prior can be plugged in |
 | `vulkan/host/v2_pipeline.cpp` | the order of the steps in the fast version |
 | `vulkan/host/nodes/`, `vulkan/shaders/` | one step per file, and its shaders |
-| `vulkan/host/finish/` | last clean-up on the CPU |
+| `vulkan/host/finish/` | last clean-up on the CPU; `nodes/post_chain` does the same on the GPU, this is what it falls back to |
 | `vulkan/lite/` | the front end: noise, alignment, tiles, blending |
 | `models/` | the demosaic network and step sizes |
 

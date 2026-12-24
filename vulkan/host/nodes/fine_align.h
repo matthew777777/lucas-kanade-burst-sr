@@ -10,14 +10,16 @@
 namespace lkrv2 {
 class FineAlign : public Node {
  public:
-  FineAlign(TileState& t, MotionField& motion);
+  FineAlign(TileState& t, CameraModel& camera, MotionField& motion);
   bool On(const TileState& t) const override;
   bool Run(TileState& t) override;
   int moved = 0;   // blocks
 
  private:
+  CameraModel& camera_;
   MotionField& motion_;
   Pass fit_;
+  std::unique_ptr<Pass> fit_means_;   // CameraModel::MeanForm
   GpuBuffer offset_, misfit_;
 };
 }  // namespace lkrv2

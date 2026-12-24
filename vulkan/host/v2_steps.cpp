@@ -51,7 +51,7 @@ int v2_step_frame_check(int quad, int s, int h, int w, int K, int k0, float a, f
   if (!Device().ok()) return 1;
   const Model m = ScaleModel(s);
   TileState t(Device(), m, h, w, K, k0, a, b, false);
-  Pass cons(t, "steps", "cons", 10), consq(t, "steps", "consq", 9);
+  Pass cons(t, "steps", "cons", 10, sizeof(FrameCheckParams)), consq(t, "steps", "consq", 9, sizeof(FrameCheckParams));
   const size_t n = size_t(h) * w;
   GpuBuffer res, rr, sp, fm, out;
   for (GpuBuffer* g : {&res, &rr, &out}) g->Alloc(t.gpu, t.SampleBytes(), true);

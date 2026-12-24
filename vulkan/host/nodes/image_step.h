@@ -15,6 +15,7 @@ class ImageStep : public Node {
  public:
   ImageStep(TileState& t, CameraModel& camera, ReferenceCheck& reference, FrameCheck& check, SeedAverage& seed);
   bool Run(TileState& t) override;
+  void SmoothedChanged() { statistics_of_ = nullptr; }   // TileState::previous was written
   float mu = 0, eta = 1;   // set before Run(): pull to the last smoothed image, step size
 
  private:
@@ -22,7 +23,12 @@ class ImageStep : public Node {
   ReferenceCheck& reference_;
   FrameCheck& check_;
   SeedAverage& seed_;
+  void Spread(TileState& t, const SpreadParams& u, const lkrl::Buffer& x, const lkrl::Buffer& full, const lkrl::Buffer& off);
   Pass plain_, spread_, unalias_;
+  std::unique_ptr<Pass> spread_statistics_, spread_stats_;   // 2x: the part that only depends on x, made once per x
+  GpuBuffer statistics_, luma_;
+  const lkrl::Buffer* statistics_of_ = nullptr;
   GpuBuffer scratch_;
+  GpuBuffer everywhere_;   // ones: no self-check ran
 };
 }  // namespace lkrv2

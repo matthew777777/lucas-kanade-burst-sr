@@ -52,7 +52,10 @@ struct ClipFloorNode : Node {
 struct RingFloorNode : Node {
   RingFloorNode() : Node("ring_floor") {}
   bool On(const TileState& t) const override { return t.cfg.ring_k > 0.0f && !t.paper; }
-  bool Run(TileState& t) override;
+  void Floors(const TileState& t);   // from the reference alone: runs beside the solve
+  bool Run(TileState& t) override;   // needs Floors
+ private:
+  std::vector<float> floors_;        // per sensor pixel and channel
 };
 
 // Kept fraction of every sample for Lite's few-frame fixes.

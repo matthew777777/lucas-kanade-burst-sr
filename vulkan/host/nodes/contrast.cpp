@@ -63,7 +63,7 @@ bool ContrastNode::Run(TileState& t) {
     blur(L.data(), T.data(), cr[1]);
     if (cr[4] > 0) {
       std::vector<float> cov(3 * P), V(P);
-      t.ReadImage(t.coverage, cov.data());
+      t.ReadCoverage(cov.data());
       for (size_t i = 0; i < P; ++i) V[i] = (L[i] - T[i]) * (L[i] - T[i]);
       blur(V.data(), V.data(), 2.0f);
       std::vector<float> ks;

@@ -3,6 +3,8 @@
 // Reference self-check (v2q_gate.comp): a merge without ghosts reproduces the reference frame's own samples; where it does not, the frames
 // must agree with the reference-only image. Its image and results are read by FrameCheck, BracketCheck and ImageStep; not a step of its own.
 #pragma once
+#include <memory>
+
 #include "camera_model.h"
 
 namespace lkrv2 {
@@ -24,6 +26,7 @@ class ReferenceCheck {
   Pass gate;                     // v2q_gate.comp: the check (mode 0) or kModeDilate
 
  private:
-  Pass gate_quad_;               // v2q_gateq.comp: the same check per 2 x 2 samples
+  Pass gate_quad_;
+  std::unique_ptr<Pass> gate_slim_;   // plain Bayer, prediction = raw + residual (TileState::slim)               // v2q_gateq.comp: the same check per 2 x 2 samples
 };
 }  // namespace lkrv2
