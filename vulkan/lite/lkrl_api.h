@@ -197,6 +197,7 @@ struct SolveParams {
   // units; clipped samples above `clip`); the merge weights each frame by its own noise
   // variance a y / e + b / e^2. Empty = equal exposures (the default merge, unchanged).
   std::vector<float> exposure;
+  const float* start_rgb = nullptr;   // this tile's TileStartHook result; null = none
   float grain = 0.4f;          // add back grain * (removed detail), luminance only (neutral)
   std::array<float, 3> wb{1.0f, 1.0f, 1.0f};   // white balance for the luminance grain
   bool gather = false;
@@ -281,6 +282,12 @@ void SolveSafety(std::vector<float>* z, const float* ref_start, int h, int w, in
                  const std::vector<uint8_t>& unfilled, const std::vector<float>& lower, LiteStats* st);
 using TileSolverHook = bool (*)(const TileSolveArgs& a, std::vector<float>* z, std::vector<float>* wt, bool* declined, std::string* err);
 void SetTileSolverHook(TileSolverHook hook);
+// The part of a tile that needs the reference alone (its demosaic, 3 x h x w at raw size): a.frames = the reference's samples, a.p unused, of
+// a.prm only what holds for the whole picture. The front end calls it while the frames are still being aligned and hands the result back in
+// SolveParams::start_rgb (2026-12-30). false = not possible here, the solver makes its own.
+using TileStartHook = bool (*)(const TileSolveArgs& a, std::vector<float>* rgb);
+void SetTileStartHook(TileStartHook hook);
+TileStartHook GetTileStartHook();
 bool HasTileSolverHook();
 // The lock held while a LiteRT NPU model is set up (Lite's UNet, LK-R v2's prior): two compiles never overlap. Apache side of the
 // shared lock (2026-12-19; lkrl_unet.cpp, GPL, uses it too), so v2 needs no GPL header.

@@ -116,7 +116,7 @@ bool PostChain::Finish(TileState& t, const PostParams& p, const GpuBuffer& image
     check_.Alloc(t.gpu, size_t(gx) * gy * 64, true);
     if (!check_.ready()) return false;
   }
-  std::memcpy(reference_.map, t.bayer, n * 4);
+  std::memcpy(reference_.over<float>(), t.bayer, n * 4);
   const GpuBuffer &c = t.cells, &g = t.gain, &z = spare, &work = image;   // z: the image from the floors on
   kept_({&c, &g, &t.weight, t.slim ? &t.raw : &t.predicted, &t.residual, &frames_}, p, Groups(t.w / 4, 16), Groups(t.h / 2, 16));
   if (p.few > 0) demosaic_({&c, &g, &reference_, &frames_, &few_}, p, Groups(t.w, 16), Groups(t.h, 16));
@@ -140,7 +140,7 @@ bool PostChain::Finish(TileState& t, const PostParams& p, const GpuBuffer& image
 }
 
 bool PostChain::Good(const TileState& t) const {
-  const float* v = check_.as<float>();
+  const float* v = check_.read<float>();
   double s[16] = {};
   for (int i = 0, m = Groups(t.W, 16) * Groups(t.H, 16); i < m; ++i) for (int k = 0; k < 16; ++k) s[k] += v[16 * i + k];
   const double *solved = s, *raw = s + 4, *before = s + 8, *after = s + 12;

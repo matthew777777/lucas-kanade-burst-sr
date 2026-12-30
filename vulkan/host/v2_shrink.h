@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Noise removal without a network (2026-12-22): the merged image is split into kLv detail sizes (a trous, [1 4 6 4 1] / 16), as luma
 // (R + 2 G + B) / 4 and colour R - G, B - G. In each size the local power E is compared with the noise power that must be there:
+// Colour is counted from grey at the photo's white balance (v2_grey.h).
 //   Vn = n_i^2 (a L + b) / frames kept,   factor = max(1 - k Vn / E, 0)
 // 2026-12-22 late (user: smeared): weak texture kept only .2-.45 at night (halves of a burst). So the signal power is the larger of this
 // size's own excess and up x the excess of the next size up (far less noise there; texture shows in both), only the two finest sizes are
@@ -17,7 +18,7 @@
 #include "v2_topcut.h"
 
 namespace lkrv2 {
-struct ShrinkCfg { float kl = 1.2f, kc = 1.5f, floor = 0.25f, up = 3.0f, floor2 = 0.75f; int lv = 2; const float *nl = nullptr, *nc = nullptr; };
+struct ShrinkCfg { float kl = 1.2f, kc = 1.5f, floor = 0.25f, up = 3.0f, floor2 = 0.75f; int lv = 2; const float *nl = nullptr, *nc = nullptr; float grey[3] = {1, 1, 1}; };   // grey: v2_grey.h
 // z: planar R, G, B in place. frames[i] = frames kept at pixel i.
 inline void Shrink(float* z, const float* frames, int H, int W, float a, float b, const ShrinkCfg& c) {
   if (H < 48 || W < 48) return;
@@ -32,9 +33,11 @@ inline void Shrink(float* z, const float* frames, int H, int W, float a, float b
   if (band.size() < P) band.resize(P);
   if (t.size() < size_t(33) * W) t.resize(size_t(33) * W);   // TopCutSep: steps up to 8
   std::vector<float> row(size_t(hw) + 2), wr(size_t(W) + 2), wc(size_t(W) + 2);
-  for (size_t i = 0; i < P; ++i) {   // in place: z holds luma, R - G, B - G until the end
+  const float gu = c.grey[0] - c.grey[1], gv = c.grey[2] - c.grey[1];   // R - G and B - G of a grey with luma 1
+  for (size_t i = 0; i < P; ++i) {   // in place: z holds luma, R - G, B - G (less grey's share) until the end
     const float R = z[i], G = z[P + i], B = z[2 * P + i];
-    z[i] = 0.25f * R + 0.5f * G + 0.25f * B; z[P + i] = R - G; z[2 * P + i] = B - G;
+    const float L = 0.25f * R + 0.5f * G + 0.25f * B;
+    z[i] = L; z[P + i] = R - G - gu * L; z[2 * P + i] = B - G - gv * L;
   }
   auto half = [&](const float* in, float* o, bool sq) {
     for (int y = 0; y < hh; ++y) {
@@ -128,7 +131,7 @@ inline void Shrink(float* z, const float* frames, int H, int W, float a, float b
     }
   }
   for (size_t i = 0; i < P; ++i) {
-    const float rg = z[P + i], bg = z[2 * P + i], g = z[i] - 0.25f * (rg + bg);
+    const float rg = z[P + i] + gu * z[i], bg = z[2 * P + i] + gv * z[i], g = z[i] - 0.25f * (rg + bg);
     z[i] = g + rg; z[P + i] = g; z[2 * P + i] = g + bg;
   }
 }

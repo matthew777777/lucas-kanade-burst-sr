@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../v2_grey.h"
 #include "../v2_log.h"
 
 namespace lkrv2 {
@@ -92,6 +93,7 @@ bool OutputPasses::Run(TileState& t) {
   }
   if (on & 16) {
     LiteParams c = o; c.LB = 2; c.clip = 1.0f;
+    if (t.prm) { const auto grey = GreyOf(t.prm->wb); c.tau = grey[0] - 1.0f; c.rpow = grey[2] - 1.0f; }
     for (c.mode = 0; c.mode < 3; ++c.mode) chroma_({&x, &pick_, &moments_}, c, gx, gy);
   }
   return true;

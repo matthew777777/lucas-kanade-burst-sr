@@ -25,7 +25,7 @@ bool WeightsOutNode::Run(TileState& t) {
           const auto* fr = f + at;
           if constexpr (sizeof(*f) == 2)
             if (t.slim) {
-              const __fp16 *y = t.raw.as<__fp16>() + at, *e = t.residual.as<__fp16>() + at;
+              const __fp16 *y = t.raw.read<__fp16>() + at, *e = t.residual.read<__fp16>() + at;
               for (int j = 0; j < t.w; ++j) line[size_t(j)] = __fp16(float(y[j]) + float(e[j]) * (1.0f / 64));
               fr = line.data();
             }
@@ -38,7 +38,7 @@ bool WeightsOutNode::Run(TileState& t) {
         }
       }
     };
-    if (t.half) rows(t.weight.as<__fp16>(), t.predicted.as<__fp16>()); else rows(t.weight.as<float>(), t.predicted.as<float>());
+    if (t.half) rows(t.weight.read<__fp16>(), t.predicted.read<__fp16>()); else rows(t.weight.read<float>(), t.predicted.read<float>());
   }
   return true;
 }

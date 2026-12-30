@@ -30,11 +30,12 @@ int v2_step_fine(const float* rgb, int h, int w, float a, float b, float lo, flo
   return 0;
 }
 // Host step 0 top cut, 1 shrink, 2 contrast (with pepper) on img, app defaults. cov = the solve's coverage, level = its data-weight level
-int v2_step_image(int step, int s, int h, int w, int K, float a, float b, float level, const float* cov, float* img) {
+int v2_step_image(int step, int s, int h, int w, int K, float a, float b, float level, const float* wb, const float* cov, float* img) {
   if (!Device().ok()) return 1;
   const Model m = ScaleModel(s);
   TileState t(Device(), m, h, w, K, 0, a, b, false);
   lkrl::SolveParams prm;
+  for (size_t c = 0; c < 3; ++c) prm.wb[c] = wb[c];
   std::vector<float> out(img, img + 3 * size_t(t.H) * t.W);
   t.prm = &prm; t.out = &out; t.image_level = level;
   t.WriteImage(t.coverage, cov);

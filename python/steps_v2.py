@@ -31,6 +31,12 @@ def luma(z):
     return 0.25 * z[0] + 0.5 * z[1] + 0.25 * z[2]
 
 
+def grey(wb):
+    """Raw R, G, B of a grey with luma 1: colour steps count from it, luma steps change along it (host/v2_grey.h)."""
+    g = 1 / np.clip(np.asarray(wb, float), .05, 20)
+    return g / (.25 * g[0] + .5 * g[1] + .25 * g[2])
+
+
 def half(a):
     """Means of 2 x 2 (an odd last row / column counts twice)."""
     H, W = a.shape
@@ -70,12 +76,14 @@ def frames_kept(z, cov, s, K, a, b, level):
     return sep(np.minimum(v, K), np.array([.0625, .25, .375, .25, .0625]), 2)
 
 
-def shrink(z, cov, s, K, a, b, level, kl=1.2, kc=1.5, sizes=2, floor=None, up=3.0, floor2=None):
+def shrink(z, cov, s, K, a, b, level, kl=1.2, kc=1.5, sizes=2, floor=None, up=3.0, floor2=None, wb=(1, 1, 1)):
     floor = (.45 if s == 1 else .25) if floor is None else floor
     floor2 = (.8 if s == 1 else .75) if floor2 is None else floor2
     H, W = z.shape[1:]
     fr = frames_kept(z, cov, s, K, a, b, level)
-    Y, C = luma(z), (z[0] - z[1], z[2] - z[1])
+    n = grey(wb)
+    Y = luma(z)
+    C = (z[0] - z[1] - (n[0] - n[1]) * Y, z[2] - z[1] - (n[2] - n[1]) * Y)
     vn = (a * np.maximum(sep(half(Y), B3), 0) + b) / np.maximum(half(fr), 1)   # noise power of one kept average
 
     def keep(e, e_up, n2, n2_up, k, lo):   # signal power: this size's excess, or `up` x the next size's
@@ -106,18 +114,19 @@ def shrink(z, cov, s, K, a, b, level, kl=1.2, kc=1.5, sizes=2, floor=None, up=3.
         w = [keep(power[l], power[l + 1], nc[l], nc[l + 1], kc, 0.0) for l in range(sizes + 1)]
         fix = -sum(bands[l] * (1 - w[l]) for l in range(1, sizes + 1))
         out.append(d * full(w[0], H, W) + lo + full(fix, H, W))
+    out = [out[0] + (n[0] - n[1]) * y, out[1] + (n[2] - n[1]) * y]
     g = y - 0.25 * (out[0] + out[1])
     return np.stack([g + out[0], g, g + out[1]])
 
 
-def pepper(z, a, b):
+def pepper(z, a, b, wb=(1, 1, 1)):
     """Pixels darker than all 8 neighbours: up to the lowest of them, by at most 4 sigma of one frame."""
     L = luma(z)
     n = [L[1 + dy:L.shape[0] - 1 + dy, 1 + dx:L.shape[1] - 1 + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
     mn = np.min(n, 0)
     d = np.zeros_like(L)
     d[1:-1, 1:-1] = np.clip(mn - L[1:-1, 1:-1], 0, 4 * np.sqrt(a * np.maximum(mn, 0) + b))
-    return z + d
+    return z + d * grey(wb)[:, None, None]
 
 
 def gauss(a, sigma):
@@ -126,18 +135,19 @@ def gauss(a, sigma):
     return sep(a, k / k.sum(), 1, 'edge')
 
 
-def contrast(z, cov, s, a, b, g, sigma, q, kn):
+def contrast(z, cov, s, a, b, g, sigma, q, kn, wb=(1, 1, 1)):
     """z += (g w - q (1 - w)) (L - G_sigma L), w = the band's signal share. At 2x pepper() first."""
     if s == 2 and kn > 0:
-        z = pepper(z, a, b)
+        z = pepper(z, a, b, wb)
+    n = grey(wb)[:, None, None]
     L = luma(z)
     T = gauss(L, sigma)
     if kn <= 0:
-        return z + g * (L - T)
+        return z + g * (L - T) * n
     V = gauss((L - T) ** 2, 2.0)
     vn = (a * np.maximum(T, 0) + b) / np.maximum(cov[1] * s * s, .25)
     w = np.maximum(1 - kn * vn / np.maximum(V, 1e-20), 0)
-    return z + (g * w - q * (1 - w)) * (L - T)
+    return z + (g * w - q * (1 - w)) * (L - T) * n
 
 
 def fine_map(rgb, a, b, lo, hi, n1=.54, n2=.027, area=256.0):

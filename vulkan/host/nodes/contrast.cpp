@@ -5,10 +5,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../v2_grey.h"
 #include "../v2_log.h"
 
 namespace lkrv2 {
-// 2026-12-21 (user: Lite still looks crisper): x_c += g (L - G_sigma L), L = (R + 2G + B) / 4, sigma in output px.
+// 2026-12-21 (user: Lite still looks crisper): x_c += g (L - G_sigma L) grey_c (v2_grey.h), L = (R + 2G + B) / 4, sigma in output px.
 // s0 > 0 first cuts the top band on every plane (G_s0): on real bursts v2 had 10-25 x Lite's power at 0.67-0.95 Nyquist (single-pixel
 // grain, almost no image signal at 2x) and too little at 0.37-0.52.
 // q, kn (2026-12-22): noise-aware form. V = local mean of the band's square, Vn = kn (a L + b) / frames kept there; w = 1 - Vn / V is the
@@ -44,6 +45,8 @@ bool ContrastNode::Run(TileState& t) {
   };
   if (cr[2] > 0) for (int c = 0; c < 3; ++c) { std::vector<float> o(P); blur(zo + c * P, o.data(), cr[2]); std::copy(o.begin(), o.end(), zo + c * P); }
   if (cr[0] > 0 || cr[3] > 0) {
+    const auto grey = GreyOf(t.prm->wb);   // luma changes along it, so they add no colour
+    auto add = [&](size_t i, float d) { for (size_t c = 0; c < 3; ++c) zo[c * P + i] += d * grey[c]; };
     std::vector<float> L(P), T(P);
     for (size_t i = 0; i < P; ++i) L[i] = 0.25f * zo[i] + 0.5f * zo[P + i] + 0.25f * zo[2 * P + i];
     // Black pepper in night shadows (2026-12-22, 194618): single pixels below all 8 neighbours are solver noise at 2x (one output pixel is
@@ -57,7 +60,7 @@ bool ContrastNode::Run(TileState& t) {
           if (q[0] >= mn) continue;
           const float d = std::min(mn - q[0], 4.0f * std::sqrt(t.noise_a * std::max(mn, 0.0f) + t.noise_b));
           const size_t i = size_t(y) * W + x;
-          L[i] += d; zo[i] += d; zo[P + i] += d; zo[2 * P + i] += d;
+          L[i] += d; add(i, d);
         }
     }
     blur(L.data(), T.data(), cr[1]);
@@ -71,11 +74,11 @@ bool ContrastNode::Run(TileState& t) {
         const float nv = (t.noise_a * std::max(T[i], 0.0f) + t.noise_b) / std::max(cov[P + i] * float(t.s * t.s), 0.25f);
         if (t.cfg.contrast_log) ks.push_back(V[i] / nv);
         const float w = std::max(1.0f - cr[4] * nv / std::max(V[i], 1e-20f), 0.0f), d = (cr[0] * w - cr[3] * (1.0f - w)) * (L[i] - T[i]);
-        zo[i] += d; zo[P + i] += d; zo[2 * P + i] += d;
+        add(i, d);
       }
       if (t.cfg.contrast_log) { std::sort(ks.begin(), ks.end()); V2LOG("CR band / noise: 5 %% %.3f 10 %% %.3f 25 %% %.3f 50 %% %.3f 90 %% %.3f, coverage %.2f of %d\n", ks[P / 20], ks[P / 10], ks[P / 4], ks[P / 2], ks[P * 9 / 10], cov[P + P / 2 + W / 2] * float(t.s * t.s), t.K); }
     } else
-    for (size_t i = 0; i < P; ++i) { const float d = cr[0] * (L[i] - T[i]); zo[i] += d; zo[P + i] += d; zo[2 * P + i] += d; }
+    for (size_t i = 0; i < P; ++i) { add(i, cr[0] * (L[i] - T[i])); }
   }
   return true;
 }

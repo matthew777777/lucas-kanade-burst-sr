@@ -36,6 +36,7 @@ layout(std430, binding = 9) readonly buffer LB { vec4 lum[]; };
 #define LUM(j) (0.25 * x[j] + 0.5 * x[P + j] + 0.25 * x[2 * P + j])
 #endif
 const float LSC = 8.0, GSC = 16.0;
+const float RATIO_LO = 1.0, RATIO_HI = 4.0;   // squared luma over noise variance: none of the colour ratio below, all of it above
 const float KEPT = 0.65;   // plain step up to this share of the frames, the full one from 0.2 more
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = ivec2(WW >> 1, HH >> 1);
@@ -99,7 +100,11 @@ void main() {
 #ifndef STATS
   mediump vec4 ir = 1.0 / max(mg, vec4(1e-3)), rr = clamp(mr * ir, 0.05, 8.0), rb = clamp(mb * ir, 0.05, 8.0);
 #endif
-  mediump float q = float(pc.mode & 255) * 0.25;
+  // Red and blue follow green by the colour ratio of the window only where its luma stands clear of one frame's noise (2026-12-30). Near black
+  // the ratio is noise over noise: large exactly where green is too low and being raised, so the step lifted red and blue for good
+  // (synthetic night: +0.4 / +0.3 raw steps, magenta next to green shadows). There each colour keeps to its own samples.
+  vec4 ym = max(ref + s1f / LSC, 0.0);
+  mediump vec4 q = float(pc.mode & 255) * 0.25 * clamp((ym * ym / (na * ym + nb + 1e-12) - RATIO_LO) / (RATIO_HI - RATIO_LO), 0.0, 1.0);
   vec4 nr = vec4(mix(gr / max(dr, fl), rr * ng, q)) / GSC, nbv = vec4(mix(gb / max(db, fl), rb * ng, q)) / GSC;
   vec4 nG = vec4(ng) / GSC, zr = z[i], zg = z[P + i], zb = z[2 * P + i];
   vec4 mu = vec4(max(pc.mu_or_pull, 0.0)), rs0 = vec4(0.0);

@@ -31,18 +31,18 @@ void DumpInputs(TileState& t, const MotionField& motion) {
     std::fprintf(f, "\n");
     std::fclose(f);
   }
-  Write(t, "v2y.f32", t.raw.map, t.Samples() * 4);
+  Write(t, "v2y.f32", t.raw.read<float>(), t.Samples() * 4);
   Write(t, "v2p0.f32", t.args->p, size_t(t.K) * 24);
   std::vector<float> z(3 * size_t(t.H) * t.W);
   t.ReadImage(t.image, z.data());
   Write(t, "v2z0.f32", z.data(), z.size() * 4);
-  if (motion.has_field) Write(t, "v2fld.f32", motion.field.map, motion.FieldBytes());
+  if (motion.has_field) Write(t, "v2fld.f32", motion.field.read<float>(), motion.FieldBytes());
 }
 
 void DumpOutput(const TileState& t, const MotionField& motion) {
   if (t.prm->dump_prefix.empty()) return;
   Write(t, "v2x.f32", t.out->data(), t.out->size() * 4);
-  Write(t, "v2p.f32", motion.affine.map, size_t(t.K) * 24);
+  Write(t, "v2p.f32", motion.affine.read<float>(), size_t(t.K) * 24);
 }
 
 void DumpTile(const TileState& t, int moved) {
@@ -55,7 +55,7 @@ void DumpTile(const TileState& t, int moved) {
     std::fwrite(hd, 4, 6, f);
     std::fwrite(t.args->frames, 4, t.Samples(), f);
     std::fwrite(t.args->p, 4, size_t(t.K) * 6, f);
-    std::fwrite(t.cells.as<float>(), 4, size_t(cells) * 8, f);
+    std::fwrite(t.cells.read<float>(), 4, size_t(cells) * 8, f);
     std::vector<float> wide;
     std::fwrite(t.HostSamples(t.weight, &wide), 4, t.Samples(), f);
     V2LOG("dumpt: tile %d,%d finelk moved %d of %d blocks\n", lkrl::g_tile_gx, lkrl::g_tile_gy, moved, cells);
@@ -64,7 +64,7 @@ void DumpTile(const TileState& t, int moved) {
 }
 
 void LogReferenceCheck(const TileState& t, const ReferenceCheck& c) {
-  const float* q = c.value.as<float>(); std::vector<float> v(q, q + size_t(t.h) * t.w); std::sort(v.begin(), v.end());
+  const float* q = c.value.read<float>(); std::vector<float> v(q, q + size_t(t.h) * t.w); std::sort(v.begin(), v.end());
   auto at = [&](double f) { return v[size_t(f * double(v.size() - 1))]; };
   V2LOG("gate p10 %.2f p25 %.2f p50 %.2f p75 %.2f p90 %.2f p99 %.2f\n", at(.1), at(.25), at(.5), at(.75), at(.9), at(.99));
 }
@@ -93,7 +93,7 @@ bool AdjointTest(TileState& t_, const MotionField& motion, bool wide_model) {
   if (!g.submit()) return false;
   std::vector<double> t(3 * HW, 0.0);
   std::vector<float> wide;
-  const float *q = t_.HostSamples(hw, &wide), *cc = t_.cells.as<float>();
+  const float *q = t_.HostSamples(hw, &wide), *cc = t_.cells.read<float>();
   const int nx = (w + 7) / 8, ny = (h + 7) / 8;
   for (int k = 0; k < K; ++k) for (int i = 0; i < h; ++i) for (int j = 0; j < w; ++j) {
     const double wv = q[t_.LrIndex(k, i, j)];

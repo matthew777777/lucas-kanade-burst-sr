@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -119,6 +120,9 @@ struct FullParams {
   // frame is weighted by its own noise; the result is in reference units with highlights up to
   // FullStats::hdr_white (> 1). Not combined with holdout or sharpest_ref.
   std::vector<float> exposure;
+  // Takes the finished workers' devices, so that the caller can close them after it has the picture; empty = closed before MergeFull returns.
+  std::function<void(std::vector<std::unique_ptr<Gpu>>)> close_gpus;
+  bool early_start = true;    // start images while the frames are being aligned (SetTileStartHook)
   bool auto_local_lambda = true;   // scale solve.local_lambda by (noise / 0.0025)^2, cap 5   // init local motion with sr-pipeline align.comp (coarse-to-fine)
 };
 
@@ -134,6 +138,8 @@ struct FullStats {
   double ms_init = 0, ms_finish = 0, ms_blend = 0;   // sums over tiles: solver CPU start, FinishLook, output blend
   double ms_solve = 0, ms_prep = 0, ms_load = 0;   // ms_load: LoadTile part of ms_prep
   int workers = 0;
+  double ms_phase = 0, ms_align = 0, ms_green = 0;   // in ms_coarse: up to the end of the phase search, up to the last frame's motion; the green map (beside them)
+  int early_starts = 0;   // tiles whose start image was ready before their turn (FullParams::early_start)
   int ref_index = 0;
   float hdr_white = 1.0f;   // HDR bracket: output level of the clip (divide by it for a 0..1 image); 1 otherwise   // input frame used as the reference (sharpest_ref)   // tile workers actually running (own Vulkan context each)   // sums over tiles: solver wall, tile load + per-tile LK
   float prior_gain = 0, grain = 0;   // look actually used

@@ -14,7 +14,8 @@ MotionField::MotionField(TileState& t) : nbx((t.w + 15) / 16), nby((t.h + 15) / 
 }
 
 void MotionField::SetField(const float* f) {
-  if (f) std::memcpy(field.map, f, FieldBytes()); else std::memset(field.map, 0, FieldBytes());
+  float* o = field.over<float>();
+  if (f) std::memcpy(o, f, FieldBytes()); else std::memset(o, 0, FieldBytes());
   has_field = f != nullptr;
 }
 
@@ -27,10 +28,10 @@ void MotionField::Build() {
   ++version;
   const int ncx = (w + 7) / 8, ncy = (h + 7) / 8;
   const double B = 16;
-  const float* p = affine.as<float>();
-  const float* f = field.as<float>();
+  const float* p = affine.read<float>();
+  const float* f = field.read<float>();
   const float* e = fine.empty() ? nullptr : fine.data();
-  float* o = t_.cells.as<float>();
+  float* o = t_.cells.over<float>();
   for (int k = 0; k < K; ++k, p += 6, f += size_t(nbx) * nby * 2)
     for (int cy = 0; cy < ncy; ++cy)
       for (int cx = 0; cx < ncx; ++cx, o += 8) {
@@ -76,7 +77,7 @@ void MotionField::BuildLanding() {
   torn_.resize(nc); tornd_.resize(nc); shift_.resize(nc); hit_.resize(nb);
   size_t nl = 0;
   torn_blocks = shift_blocks = 0;
-  const float* c0 = t_.cells.as<float>();
+  const float* c0 = t_.cells.read<float>();
   for (int k = 0; k < K; ++k, c0 += nc * 8, hd += nb) {
     auto at = [&](int cx, int cy, float vx, float vy, int q) { const float* c = c0 + (size_t(cy) * nx + cx) * 8; return c[q] + c[2 + q] * vx + c[4 + q] * vy + c[6 + q] * vx * vy; };
     std::fill(torn_.begin(), torn_.end(), uint8_t(0));

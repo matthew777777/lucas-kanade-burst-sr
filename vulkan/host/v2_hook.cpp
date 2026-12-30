@@ -123,6 +123,24 @@ bool Hook(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::vector<flo
   return true;
 }
 
+// Start image of one tile, made before its frames are aligned (lkrl::SetTileStartHook). On the worker's own Pipeline, which is built here
+// and then waits for the worker.
+bool StartHook(const lkrl::TileSolveArgs& a, std::vector<float>* rgb) {
+  const int s = a.prm->s;
+  const Installed* m = s >= 1 && s <= 2 ? &g_models[s - 1] : nullptr;
+  if (!m || !m->loaded || a.h % 16 || a.w % 16 || a.gpu->cfaShift() != 0 || !a.prm->exposure.empty() || !a.prm->dump_prefix.empty()) return false;
+  const bool half = !g_no_half && Pipeline::WantsHalf(m->model, a);
+  const int refused = a.gpu->failed_pipelines;
+  Pipeline& p = PipelineFor(a, *m, half);
+  const bool ok = p.start_image.Demosaic(p.state, a.frames, rgb);
+  if (a.gpu->failed_pipelines > refused && a.gpu->ok()) {   // the solve finds out again and takes full floats
+    DropSlot(&p);
+    a.gpu->bad_pipe_ = false;
+    return false;
+  }
+  return ok;
+}
+
 void Report() {
   for (const auto& q : g_prof) V2LOG("lkr-v2 gpu ms: %s\n", q.second.c_str());
   V2LOG("lkr-v2: %d tiles solved by v2, %d declined to Lite\n", int(g_done), int(g_declined));
@@ -154,6 +172,7 @@ bool Install(const char* base) {
   slot.loaded = true;
   const int s = slot.model.s;
   lkrl::SetTileSolverHook(&Hook);
+  lkrl::SetTileStartHook(&StartHook);
   const char* te = std::getenv(s == 1 ? "LKRV2_TILE1" : "LKRV2_TILE");
   const int tile = te && *te ? std::atoi(te) : 640 / s;
   lkrl::SetTileSolverShape(s, tile, 16);

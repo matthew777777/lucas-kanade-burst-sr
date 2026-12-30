@@ -61,6 +61,11 @@ const float NL[3] = float[3](0.72, 0.48, 0.19), NC[4] = float[4](0.27, 0.15, 0.1
 #endif
 const float KH[4] = float[4](1.0, 0.717, 0.929, 0.982);
 int refl(int i, int n) { i = abs(i); return i >= n ? 2 * n - 2 - i : i; }
+// Raw R, G, B of a grey with luma 1 (host/v2_grey.h). Colour is held as its distance from that grey: R - G and B - G less grey's own share
+vec3 greyOf() {
+  vec3 g = 1.0 / clamp(vec3(pc.wb_r, pc.wb_g, pc.wb_b), 0.05, 20.0);
+  return g / (0.25 * (g.x + g.z) + 0.5 * g.y);
+}
 #define EACH(N) for (int t = int(gl_LocalInvocationIndex); t < (N); t += 256)
 // The local place of the reflected / clamped neighbour of l + d along an axis: o = the tile's first pixel, n = the plane's size
 #define RF(l, d, o, n) (refl((o) + (l) + (d), n) - (o))
@@ -122,7 +127,8 @@ void main() {
   float L = 0.25 * (v.x + v.z) + 0.5 * v.y;
   int c = (p.y & 1) * 2 + (p.x & 1);
   float cov = vec4(d[hrQuad(0, p.y, p.x)])[c] + vec4(d[hrQuad(1, p.y, p.x)])[c] + vec4(d[hrQuad(2, p.y, p.x)])[c];
-  op[p.y * WW + p.x] = vec4(L, v.x - v.y, v.z - v.y, min(cov * float(S * S) * (pc.noise_a * max(L, 0.0) + pc.noise_b) / pc.level, float(pc.K)));
+  vec3 grey = greyOf();
+  op[p.y * WW + p.x] = vec4(L, v.xz - v.y - (grey.xz - grey.y) * L, min(cov * float(S * S) * (pc.noise_a * max(L, 0.0) + pc.noise_b) / pc.level, float(pc.K)));
 }
 
 #elif STEP == 2
@@ -391,6 +397,8 @@ void main() {
     float nv = (pc.noise_a * max(y - band, 0.0) + pc.noise_b) / max(s.w, 0.25), g = max(1.0 - pc.kn * nv / max(V, 1e-20), 0.0);
     dl = (pc.gain * g - pc.quiet * (1.0 - g)) * band;
   }
+  vec3 grey = greyOf();
+  s.yz += (grey.xz - grey.y) * (y + dl);   // the grey's share of the new luma
   float G = y + dl - 0.25 * (s.y + s.z);
   vec3 c = vec3(G + s.y, G, G + s.z);
   if (pc.last != 0) { planar[i] = c.x; planar[HH * WW + i] = c.y; planar[2 * HH * WW + i] = c.z; }
@@ -756,7 +764,8 @@ void main() {
     float vy = max(m.w - m.x * m.x, 0.0);
     vec2 cv = q - m.x * m.yz;
     vec3 e = m.xyz + mid.xyz;
-    vec2 g = cv / (vy + max(pc.noise_a * max(e.x, 0.0) + pc.noise_b, 1e-12));
+    float nv = max(pc.noise_a * max(e.x, 0.0) + pc.noise_b, 1e-12);
+    vec2 g = (cv + nv * (greyOf().xz - 1.0)) / (vy + nv);   // unsure slopes go to a grey's
     oa[i] = vec4(g.x, e.y - g.x * e.x, g.y, e.z - g.y * e.x); oc[i] = vec2(e.x, vy);
 #elif STEP == 16
     oa[i] = m;

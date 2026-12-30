@@ -17,6 +17,9 @@
 #include <memory>
 #include <mutex>
 #include <future>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 #include <thread>
 
 #include "lkrl_blocksearch.h"
@@ -38,6 +41,13 @@ namespace {
 double now_ms() {
   using namespace std::chrono;
   return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+// The calling thread, and those it starts, take only the CPU time that others leave.
+void BehindOthers() {
+#ifdef __ANDROID__
+  setpriority(PRIO_PROCESS, 0, 10);   // on Linux: this thread
+#endif
 }
 
 struct Grid {          // RGGB-phase LR working grid inside the sensor
@@ -474,14 +484,122 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
     if (best != 0) std::rotate(frames.begin(), frames.begin() + best, frames.begin() + best + 1);
   }
 
-  // The other workers' devices are made beside the alignment: they wait for nothing here (2026-12-25). Fewer tiles than workers: made later.
-  std::future<std::vector<std::unique_ptr<Gpu>>> early_gpus;
-  if (gpu && HasTileSolverHook() && !prm.battery_saver && prm.workers > 1 && g.w >= 2048 && g.h >= 1536)
-    early_gpus = std::async(std::launch::async, [n = prm.workers - 1] {
-      std::vector<std::unique_ptr<Gpu>> v;
-      for (int i = 0; i < n; ++i) { v.emplace_back(new Gpu); v.back()->lazyPipelines = true; }
-      return v;
+  // The tile grid. It depends on nothing that is measured below.
+  // The DCT x-step needs the solved tile (s * tile) to be a multiple of 4.
+  int hook_tile = 0, hook_align = 0;   // LK-R v2's tile shape when its hook is installed (SetTileSolverShape)
+  TileSolverShape(prm.s, &hook_tile, &hook_align);
+  const int tile_target = prm.tile > 0 ? prm.tile : (prm.s == 1 ? 416 : 320);
+  // Powers of two: the larger alignment satisfies both.
+  const int tile_align = std::max(hook_align, cfa_block > 1 ? 2 * cfa_block : ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2);
+  // Overlap is given in output pixels' worth at 1x: at 2x half as many sensor px give the same 32 px solved blend
+  // band (2026-12-02). 2x seam bands stay quieter than tile interiors (flat HF 0.89 vs 0.93 at the old width), and
+  // the smaller tiles cut 2x crop -10 %, 2x full -8 % (Mac, car burst). LKRL_OV2_FULL=1: old sensor-px overlap.
+  static const bool ov2_full = std::getenv("LKRL_OV2_FULL") && std::atoi(std::getenv("LKRL_OV2_FULL")) != 0;
+  const int overlap = (prm.s == 2 && !ov2_full) ? prm.overlap / 2 : prm.overlap;
+  const int tile_req = prm.tile > 0 ? tile_target
+                       : hook_tile > 0 ? (hook_tile + tile_align - 1) / tile_align * tile_align
+                                       : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
+  const int tile = std::min({tile_req, g.w, g.h}) & ~(tile_align - 1);
+  const int ov = cfa_block > 1 ? std::min(overlap, tile / 4) / (2 * cfa_block) * (2 * cfa_block)
+                                : std::min(overlap, tile / 4) & ~1;
+  const int step = tile - ov;
+  auto starts = [&](int len) {
+    std::vector<int> v;
+    if (len <= tile) { v.push_back(0); return v; }
+    for (int p = 0; p + tile < len; p += step) v.push_back(p);
+    v.push_back(len - tile);   // even: len, tile even
+    return v;
+  };
+  const std::vector<int> xs = starts(g.w), ys = starts(g.h);
+
+  // Green balance map (see BuildGreenMap). LKRL_GEQ=0: off. Applied to the merge data only.
+  // Measured on the whole sensor (Bayer-aligned like the phase guides), also in crop runs. Beside the alignment: neither uses the other.
+  GreenMap gmap;
+  std::shared_future<void> green = std::async(std::launch::async, [&] {
+    BehindOthers();
+    const double tg = now_ms();
+    static const bool geq = !(std::getenv("LKRL_GEQ") && std::getenv("LKRL_GEQ")[0] == '0');
+    if (geq && !prm.paper_parity && cfa_block == 1) gmap = BuildGreenMap(frames, Grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1}, black, white);
+    S.ms_green = now_ms() - tg;
+  }).share();
+  // Samples of frame k from (cx, cy) of the grid, greens balanced. After `green`.
+  auto load_balanced = [&](int k, int cx, int cy, float* fk) {
+    LoadTile(frames[size_t(k)], g, cx, cy, tile, tile, black, white, fk);
+    if (gmap.r.empty()) return;   // Gr up, Gb down by sqrt(Gb/Gr), map bilinear across the tile; clipped untouched
+    const int n = tile, sx0 = g.x0 + cx, sy0 = g.y0 + cy;
+    const float c00 = std::sqrt(gmap.at(sx0, sy0)), c10 = std::sqrt(gmap.at(sx0 + n - 1, sy0));
+    const float c01 = std::sqrt(gmap.at(sx0, sy0 + n - 1)), c11 = std::sqrt(gmap.at(sx0 + n - 1, sy0 + n - 1));
+    const float inv = n > 1 ? 1.0f / float(n - 1) : 0.0f;
+    for (int ii = 0; ii < n; ++ii) {
+      const int ry = (cy + ii) & 1;   // grid row parity: 0 = R Gr, 1 = Gb B
+      const float ay = ii * inv, l = c00 + ay * (c01 - c00), r = c10 + ay * (c11 - c10);
+      float* row = fk + size_t(ii) * n;
+      for (int jj = ((cx + (ry ? 0 : 1)) & 1); jj < n; jj += 2) {
+        if (row[jj] >= prm.solve.clip) continue;
+        const float sg = l + jj * inv * (r - l);
+        row[jj] *= ry ? 1.0f / sg : sg;
+      }
+    }
+  };
+
+  // The GPU has nothing to do until the frames are aligned and the first tile is prepared, half a second of a 7 s merge. The start images need
+  // the reference alone: each worker's device sets itself up and makes some of them meanwhile, first tiles first, until its worker needs it
+  // (2026-12-30). The picture is the same with or without them. LKRL_EARLY=0: off.
+  struct EarlyStarts {
+    struct Tile { std::vector<float> rgb; std::atomic<bool> ready{false}; };
+    std::vector<Tile> tiles;
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> threads;             // one per worker, same index
+    std::unique_ptr<std::atomic<bool>[]> stop;
+    std::promise<void> go;                        // the alignment's own GPU step is done
+    std::shared_future<void> gone = go.get_future().share();
+    std::once_flag once;
+    void release() { std::call_once(once, [&] { go.set_value(); }); }
+    void finish(size_t w) { release(); if (w < threads.size()) { stop[w] = true; if (threads[w].joinable()) threads[w].join(); } }
+    void finishAll() { for (size_t w = 0; w < threads.size(); ++w) stop[w] = true; for (size_t w = 0; w < threads.size(); ++w) finish(w); }
+    ~EarlyStarts() { release(); finishAll(); }
+  };
+  std::vector<std::unique_ptr<Gpu>> own;          // the other workers' devices; outlives `early`
+  EarlyStarts early;
+  SolveParams early_prm = prm.solve;
+  early_prm.s = s;
+  const TileStartHook start_hook = GetTileStartHook();
+  static const bool early_env = !(std::getenv("LKRL_EARLY") && std::getenv("LKRL_EARLY")[0] == '0');
+  const bool early_on = early_env && prm.early_start && gpu && start_hook && HasTileSolverHook() && !hdr && !holdout && !prm.paper_parity && !prm.battery_saver &&
+                        cfa_block == 1 && !std::getenv("LKRV2_DUMP_DIR") && xs.size() * ys.size() > 1;
+  if (early_on) {
+    const size_t bytes = size_t(tile) * tile * 12;
+    early.tiles = std::vector<EarlyStarts::Tile>(std::min(xs.size() * ys.size(), std::max<size_t>(1, (size_t(96) << 20) / bytes)));
+    const size_t n = size_t(std::max(1, prm.workers));
+    early.threads.resize(n);
+    early.stop.reset(new std::atomic<bool>[n]);
+    for (size_t w = 0; w < n; ++w) early.stop[w] = false;
+  }
+  auto start_early = [&](size_t w, Gpu* wg) {
+    if (w >= early.threads.size() || !wg->ok()) return;
+    early.threads[w] = std::thread([&, w, wg] {
+      BehindOthers();
+      early.gone.wait();
+      green.wait();
+      std::vector<float> mosaic(size_t(tile) * tile);
+      while (!early.stop[w] && !merge_stop()) {
+        const size_t j = early.next.fetch_add(1);
+        if (j >= early.tiles.size()) return;
+        capture_gate().checkpoint();   // a photo being captured goes first
+        load_balanced(0, xs[j % xs.size()], ys[j / xs.size()], mosaic.data());
+        TileSolveArgs ta{wg, mosaic.data(), K, tile, tile, nullptr, &early_prm};
+        if (!start_hook(ta, &early.tiles[j].rgb)) return;
+        early.tiles[j].ready = true;
+      }
     });
+  };
+  // The other workers' devices are made beside the alignment: they wait for nothing here (2026-12-25). Fewer tiles than workers: made later.
+  std::future<void> early_gpus;   // fills `own`, which outlives the early threads also when the merge is cancelled before the tiles
+  if (gpu && HasTileSolverHook() && !prm.battery_saver && prm.workers > 1 && g.w >= 2048 && g.h >= 1536)
+    early_gpus = std::async(std::launch::async, [n = prm.workers - 1, &own, &start_early] {
+      for (int i = 0; i < n; ++i) { own.emplace_back(new Gpu); own.back()->lazyPipelines = true; start_early(size_t(i) + 1, own.back().get()); }
+    });
+  start_early(0, gpu);
 
   // 1) Our own noise fit over the WHOLE reference (a centre crop can be
   // all fine texture -- a sunlit rock slope read as 2x the noise, which made
@@ -722,6 +840,8 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       if (std::getenv("LKRL_PHASE_T"))
         std::fprintf(stderr, "phase: gpu init %.1f ms, guides %.1f ms, fft+rank %.1f ms\n", tp1 - tp0, tp2 - tp1, now_ms() - tp2);
     }
+    early.release();
+    S.ms_phase = now_ms() - t;
     std::vector<std::thread> pool;
     for (int tt = 0; tt < nthr; ++tt)
       pool.emplace_back([&, tt] {
@@ -834,46 +954,15 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       for (int k = 0; k < K; ++k)
         std::fprintf(stderr, "affine %d: %.6f %.6f %.3f %.6f %.6f %.3f gain %.4f\n", k, P[k][0], P[k][1], P[k][2], P[k][3], P[k][4], P[k][5], gain[k]);
   }
+  S.ms_align = now_ms() - t;
   noise_fit.join();
-  // Green balance map (see BuildGreenMap). LKRL_GEQ=0: off. Applied to the merge data only.
-  // Measured on the whole sensor (Bayer-aligned like the phase guides), also in crop runs.
-  GreenMap gmap;
-  {
-    static const bool geq = !(std::getenv("LKRL_GEQ") && std::getenv("LKRL_GEQ")[0] == '0');
-    if (geq && !prm.paper_parity && cfa_block == 1) gmap = BuildGreenMap(frames, Grid{ox, oy, (W - ox) & ~1, (H - oy) & ~1}, black, white);
-  }
+  green.wait();
   S.ms_coarse = now_ms() - t;   // wall, noise fit included
   if (merge_stop()) { if (err) *err = "cancelled"; return false; }
 
   // 3) Overlapping tiles, feathered accumulation into the interleaved output.
   t = now_ms();
   const PriorFn prior = !prm.solve.no_prior && make_prior ? make_prior(S.a, S.b, S.sigma, wb) : PriorFn();
-  // The DCT x-step needs the solved tile (s * tile) to be a multiple of 4.
-  int hook_tile = 0, hook_align = 0;   // LK-R v2's tile shape when its hook is installed (SetTileSolverShape)
-  TileSolverShape(prm.s, &hook_tile, &hook_align);
-  const int tile_target = prm.tile > 0 ? prm.tile : (prm.s == 1 ? 416 : 320);
-  // Powers of two: the larger alignment satisfies both.
-  const int tile_align = std::max(hook_align, cfa_block > 1 ? 2 * cfa_block : ((prm.solve.dct_prior || prm.solve.dct_fallback) && prm.s == 1) ? 4 : 2);
-  // Overlap is given in output pixels' worth at 1x: at 2x half as many sensor px give the same 32 px solved blend
-  // band (2026-12-02). 2x seam bands stay quieter than tile interiors (flat HF 0.89 vs 0.93 at the old width), and
-  // the smaller tiles cut 2x crop -10 %, 2x full -8 % (Mac, car burst). LKRL_OV2_FULL=1: old sensor-px overlap.
-  static const bool ov2_full = std::getenv("LKRL_OV2_FULL") && std::atoi(std::getenv("LKRL_OV2_FULL")) != 0;
-  const int overlap = (prm.s == 2 && !ov2_full) ? prm.overlap / 2 : prm.overlap;
-  const int tile_req = prm.tile > 0 ? tile_target
-                       : hook_tile > 0 ? (hook_tile + tile_align - 1) / tile_align * tile_align
-                                       : AutoTileSize(g.w, g.h, prm.s, overlap, tile_align);
-  const int tile = std::min({tile_req, g.w, g.h}) & ~(tile_align - 1);
-  const int ov = cfa_block > 1 ? std::min(overlap, tile / 4) / (2 * cfa_block) * (2 * cfa_block)
-                                : std::min(overlap, tile / 4) & ~1;
-  const int step = tile - ov;
-  auto starts = [&](int len) {
-    std::vector<int> v;
-    if (len <= tile) { v.push_back(0); return v; }
-    for (int p = 0; p + tile < len; p += step) v.push_back(p);
-    v.push_back(len - tile);   // even: len, tile even
-    return v;
-  };
-  const std::vector<int> xs = starts(g.w), ys = starts(g.h);
   const int GW = s * g.w, GH = s * g.h;
   const int od = prm.out_div == 2 ? 2 : 1;
   if (od == 2 && (holdout || std::getenv("LKR_DEBUG_MAPS"))) {
@@ -1042,14 +1131,14 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
     nwork = std::clamp(int(prm.solver_budget_mb / per_mb), std::min(std::max(prm.min_workers, 1), nwork), nwork);
   }
   const double t_setup = now_ms();
-  std::vector<std::unique_ptr<Gpu>> own;
   std::vector<Gpu*> gpus{gpu};
   if (gpu && HasTileSolverHook()) gpu->lazyPipelines = true;
-  if (early_gpus.valid()) own = early_gpus.get();
+  if (early_gpus.valid()) early_gpus.get();
+  for (size_t w = size_t(nwork); w < early.threads.size(); ++w) early.finish(w);
   if (int(own.size()) > nwork - 1) own.resize(size_t(nwork - 1));
   for (int w = 1; w < nwork; ++w) {
     if (int(own.size()) < w) own.emplace_back(new Gpu);
-    else { if (!own[size_t(w - 1)]->ok()) { own.resize(size_t(w - 1)); break; } gpus.push_back(own[size_t(w - 1)].get()); continue; }
+    else { if (!own[size_t(w - 1)]->ok()) { for (size_t e = size_t(w); e < early.threads.size(); ++e) early.finish(e); own.resize(size_t(w - 1)); break; } gpus.push_back(own[size_t(w - 1)].get()); continue; }
     own.back()->lazyPipelines = HasTileSolverHook();   // v2 solves the tiles: most of Lite's solver shaders are never dispatched
     if (!own.back()->ok()) { own.pop_back(); break; }
     gpus.push_back(own.back().get());
@@ -1127,27 +1216,23 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       }
     }
   };
+  std::atomic<int> used_early{0};
   std::mutex first_mu;   // see the first prepare() of a worker
-  auto worker = [&](Gpu* wg) {
+  auto worker = [&](size_t windex) {
+    Gpu* const wg = gpus[windex];
     const double t_solver = now_ms();
-    Solver solver(wg);
+    std::unique_ptr<Solver> solver;   // made once the early start images are done with the device
     // Lite: tile / sub-tile LK batched on this worker's GPU (LkAffine's control flow, float sums).
     // Default CPU (LK-R's path): measured on Mali the batched GPU LK was slower (prep 16 -> 37-44 s
     // summed): a host round trip per iteration, and its small passes queue behind the other workers'
     // solver work, while the CPU LK overlaps it on idle cores. LKRL_GPU_LK=1 for experiments.
     static const bool cpu_lk = std::getenv("LKRL_GPU_LK") == nullptr;
-    LkBatchGpu lkgpu(wg);
+    if (!cpu_lk) early.finish(windex);
+    LkBatchGpu lkgpu(cpu_lk ? nullptr : wg);
     const bool gpu_lk = !cpu_lk && lkgpu.ok();
-    { std::lock_guard<std::mutex> l(mu); S.ms_setup += now_ms() - t_solver; }
-    if (!solver.ok()) {
-      std::lock_guard<std::mutex> l(mu);
-      failed = true; fail_msg = "solver pipelines unavailable";
-      cv.notify_all();
-      return;
-    }
-    wg->profile(gpu->profiling());
     std::vector<float> x, field, model_tile;
     const bool use_block_search = sp.local_block == 16 && prm.block_search && !prm.paper_parity;
+    if (use_block_search) early.finish(windex);
     BlockSearch bsearch(use_block_search ? wg : nullptr);
     // CPU tile preparation (load, tile LK, sub-tile LK) runs one tile ahead on its own thread while
     // the GPU solves the current tile (2026-11-17). Before, each worker prepared and then solved, so
@@ -1172,23 +1257,7 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       auto load = [&](int k) {
         const TileWindow& cut = o.cut[size_t(k)] = FollowTile(P[k], gx, gy, n, g.w, g.h, ov, cfa_step, follow && k > 0);
         float* fk = tf.data() + size_t(k) * n * n;
-        LoadTile(frames[k], g, cut.x, cut.y, n, n, black, white, fk);
-        if (!gmap.r.empty()) {   // Gr up, Gb down by sqrt(Gb/Gr), map bilinear across the tile; clipped untouched
-          const int sx0 = g.x0 + cut.x, sy0 = g.y0 + cut.y;
-          const float c00 = std::sqrt(gmap.at(sx0, sy0)), c10 = std::sqrt(gmap.at(sx0 + n - 1, sy0));
-          const float c01 = std::sqrt(gmap.at(sx0, sy0 + n - 1)), c11 = std::sqrt(gmap.at(sx0 + n - 1, sy0 + n - 1));
-          const float inv = n > 1 ? 1.0f / float(n - 1) : 0.0f;
-          for (int ii = 0; ii < n; ++ii) {
-            const int ry = (cut.y + ii) & 1;   // grid row parity: 0 = R Gr, 1 = Gb B
-            const float ay = ii * inv, l = c00 + ay * (c01 - c00), r = c10 + ay * (c11 - c10);
-            float* row = fk + size_t(ii) * n;
-            for (int jj = ((cut.x + (ry ? 0 : 1)) & 1); jj < n; jj += 2) {
-              if (row[jj] >= prm.solve.clip) continue;
-              const float sg = l + jj * inv * (r - l);
-              row[jj] *= ry ? 1.0f / sg : sg;
-            }
-          }
-        }
+        load_balanced(k, cut.x, cut.y, fk);
         if (hdr) {   // reference units; clipped samples (any frame, the reference too) marked above hdr_clip
           const float gk = 1.0f / erel[size_t(k)];
           for (size_t i = 0; i < size_t(n) * n; ++i) fk[i] = fk[i] >= prm.solve.clip ? hdr_mark : fk[i] * gk;
@@ -1485,7 +1554,7 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       std::vector<float> x;
       SolveStats ss;
       const double te = now_ms();
-      const bool ok = f.ok && solver.solveEnd(&f.pend, &x, &ss);
+      const bool ok = f.ok && solver->solveEnd(&f.pend, &x, &ss);
       const double solve_ms = f.solve_ms + (now_ms() - te);
       Done done;
       done.x.swap(x);
@@ -1528,8 +1597,23 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       const bool alone = gpus.size() > 1 && !gpu_lk;
       if (alone) l.lock();
       const size_t j0 = next.fetch_add(1);
-      if (j0 < jobs.size() && !merge_stop()) prepare(j0, bufs[0], alone);
+      if (merge_stop()) {   // said aloud: with every worker stopped here, a merge without a single tile passed for a picture
+        std::lock_guard<std::mutex> g2(mu);
+        failed = true; fail_msg = "cancelled"; cv.notify_all();
+        return;
+      }
+      if (j0 < jobs.size()) prepare(j0, bufs[0], alone);
     }
+    early.finish(windex);   // from here on the device is this worker's
+    solver = std::make_unique<Solver>(wg);
+    { std::lock_guard<std::mutex> l(mu); S.ms_setup += now_ms() - t_solver; }
+    if (!solver->ok()) {
+      std::lock_guard<std::mutex> l(mu);
+      failed = true; fail_msg = "solver pipelines unavailable";
+      cv.notify_all();
+      return;
+    }
+    wg->profile(gpu->profiling());
     std::thread pre;
     struct Joiner { std::thread& t; ~Joiner() { if (t.joinable()) t.join(); } } joiner{pre};
     for (;;) {
@@ -1571,6 +1655,8 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
         spt.trusted_static[1] -= float(g.y0 + gy);
       }
       spt.debug_maps = dbg_path != nullptr;
+      const bool made = ji < early.tiles.size() && early.tiles[ji].ready;
+      if (made) { spt.start_rgb = early.tiles[ji].rgb.data(); ++used_early; }
       if (const char* trace = std::getenv("LKRL_TRACE_PREFIX"); trace &&
           ji == size_t(std::getenv("LKRL_TRACE_TILE") ? std::atoi(std::getenv("LKRL_TRACE_TILE")) : 0))
         spt.debug_prefix = std::string(trace) + "_tile_" + std::to_string(gx) + "_" + std::to_string(gy);
@@ -1636,8 +1722,9 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
         spt.start_ref = view_ref.data();
       }
       lkrl::g_tile_gx = gx; lkrl::g_tile_gy = gy;
-      now_t.ok = solver.solveBegin(tf.data(), K, n, n, p.data(), spt, prior, &now_t.pend);
+      now_t.ok = solver->solveBegin(tf.data(), K, n, n, p.data(), spt, prior, &now_t.pend);
       now_t.solve_ms = now_ms() - ts;
+      if (made) std::vector<float>().swap(early.tiles[ji].rgb);
       now_t.prep_ms = cur.prep_ms; now_t.load_ms = cur.load_ms;
       if (holdout) now_t.yk.assign(tf.data() + size_t(K - 1) * n * n, tf.data() + size_t(K) * n * n);
       now_t.live = true;
@@ -1656,7 +1743,7 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
     if (inflight.live && !commit(inflight)) return;
     // Resolve names while this worker's Solver pipelines still exist. Profile
     // every worker; reporting just worker 1 misranks a full-frame tiled merge.
-    const std::string report = wg->profileReport(), names = solver.profileNames();
+    const std::string report = wg->profileReport(), names = solver->profileNames();
     std::lock_guard<std::mutex> lock(mu);
     size_t pos = 0;
     while (pos < report.size()) {
@@ -1678,9 +1765,11 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
   };
   {
     std::vector<std::thread> th;
-    for (size_t w = 1; w < gpus.size(); ++w) th.emplace_back(worker, gpus[w]);
-    worker(gpus[0]);
+    for (size_t w = 1; w < gpus.size(); ++w) th.emplace_back(worker, w);
+    worker(0);
     for (auto& t : th) t.join();
+    early.finishAll();
+    S.early_starts = used_early;
     if (std::getenv("LKRL_PREP_LOG"))
       std::fprintf(stderr, "prep cpu ms (summed over threads): tile LK %.0f quadrant LK %.0f patch seed %.0f\n",
                    g_prep_us[0] / 1000.0, g_prep_us[1] / 1000.0, g_prep_us[2] / 1000.0);
@@ -1845,6 +1934,7 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
   }
   S.ms_total = now_ms() - t0;
   if (st) *st = S;
+  if (prm.close_gpus && !own.empty()) prm.close_gpus(std::move(own));
   return true;
 }
 

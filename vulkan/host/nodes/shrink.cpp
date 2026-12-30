@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../v2_grey.h"
 #include "../v2_log.h"
 #include "../v2_shrink.h"
 #include "../v2_topcut.h"
@@ -32,6 +33,8 @@ bool ShrinkNode::Run(TileState& t) {
   if (t.s == 1 && !t.cfg.shrink_set) { c.floor = 0.45f; c.floor2 = 0.8f; }
   c.kl *= prm.v2_gain[0]; c.kc *= prm.v2_gain[1]; c.floor = std::min(c.floor * prm.v2_gain[2], 1.0f); c.floor2 = std::min(c.floor2 * prm.v2_gain[2], 1.0f);
   c.lv = std::clamp(int(t.cfg.shrink[2]), 1, 3); c.nl = nl[t.s - 1]; c.nc = nc[t.s - 1];
+  const auto grey = GreyOf(prm.wb);
+  std::copy(grey.begin(), grey.end(), c.grey);
   Shrink(out.data(), fr.data(), t.H, t.W, t.noise_a, t.noise_b, c);
   return true;
 }

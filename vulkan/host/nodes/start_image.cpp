@@ -64,14 +64,14 @@ bool StartImage::Learned(TileState& t, const float* mosaic, float* rgb) {
   if (!weights_.ready()) {
     const size_t f = quad ? 2 : 4;
     weights_.Alloc(t.gpu, weights.size() * f, true);
-    if (quad) for (size_t i = 0; i < weights.size(); ++i) weights_.as<__fp16>()[i] = weights[i];
-    else std::memcpy(weights_.map, weights.data(), weights.size() * 4);
+    if (quad) std::copy(weights.begin(), weights.end(), weights_.over<__fp16>());
+    else std::memcpy(weights_.over<float>(), weights.data(), weights.size() * 4);
     view_.Alloc(t.gpu, m * 4, true); input_.Alloc(t.gpu, 4 * n * f); a_.Alloc(t.gpu, size_t(wd) * n * f); b_.Alloc(t.gpu, size_t(wd) * n * f);   // vec4 per 4 channels
     out_.Alloc(t.gpu, 3 * m * 4, true);
     if (quad && t.cfg.plane_textures && a_tex_.View(t.gpu, a_, row, wd / 4 * Hp) && b_tex_.View(t.gpu, b_, row, wd / 4 * Hp))
       quad_block_tex_ = std::make_unique<Pass>(t, name, "hgfq4x", 6, 48, 1, 1u << 2);
   }
-  std::memcpy(view_.map, mosaic, m * 4);
+  std::memcpy(view_.over<float>(), mosaic, m * 4);
   t.gpu.begin();   // called between tiles (no recording open)
   DemosaicParams p;
   p.h = Hp; p.w = Wp; p.width = wd; p.raw_h = t.h; p.raw_w = t.w; p.pad = P; p.row = row;
@@ -90,8 +90,17 @@ bool StartImage::Learned(TileState& t, const float* mosaic, float* rgb) {
   if (quad) quad_({&weights_, &view_, &input_, dp & 1 ? &b_ : &a_, dp & 1 ? &a_ : &b_, &out_}, p, gx, gy);
   else plain_({&weights_, &view_, &input_, &a_, &b_, &out_}, p, gx, gy);
   if (!t.gpu.submit()) return false;
-  std::memcpy(rgb, out_.map, 3 * m * 4);
+  std::memcpy(rgb, out_.read<float>(), 3 * m * 4);
   return true;
+}
+
+bool StartImage::Demosaic(TileState& t, const float* mosaic, std::vector<float>* rgb) {
+  const Hgf& net = Net(model_base_);
+  if (!t.cfg.demosaic_gpu || t.cfg.demosaic_check || t.cfg.demosaic_offset != 0.0f || net.w > 32 || GpuWeights(net).empty()) return false;
+  rgb->resize(3 * size_t(t.h) * t.w);
+  const bool ok = Learned(t, mosaic, rgb->data());
+  t.gpu.resetSets();   // many of these run before the first solve, which is the next to give descriptor sets back
+  return ok;
 }
 
 bool StartImage::Run(TileState& t) {
@@ -100,7 +109,12 @@ bool StartImage::Run(TileState& t) {
   t.start.assign(hr, 0.0f);
   t.demosaic.clear();
   bool done = false;
-  if (t.cfg.demosaic_gpu && net.w <= 32 && !GpuWeights(net).empty()) {
+  if (t.prm && t.prm->start_rgb && t.prm->start_ref == nullptr && !t.hdr && t.cfg.demosaic_offset == 0.0f) {   // made while the frames were being aligned
+    t.demosaic.assign(t.prm->start_rgb, t.prm->start_rgb + 3 * n);
+    if (t.s == 1) t.start = t.demosaic; else lkrl::UpsampleBilinear(t.demosaic.data(), 3, t.h, t.w, t.s, t.start.data());
+    done = true;
+  }
+  if (!done && t.cfg.demosaic_gpu && net.w <= 32 && !GpuWeights(net).empty()) {
     std::vector<float> v(view, view + n), rgb(3 * n);
     double mm = 0;
     for (float q : v) mm += q;

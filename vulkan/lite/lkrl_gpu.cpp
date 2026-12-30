@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -23,8 +24,20 @@
 
 namespace lkrl {
 
-namespace { std::atomic<int> g_hangs{0}; }
+namespace {
+std::atomic<int> g_hangs{0};
+std::atomic<uint64_t> g_sent{0}, g_back{0};
+std::atomic<int64_t> g_last_back_ms{0};
+}
 int Gpu::HangCount() { return g_hangs.load(); }
+std::string Gpu::Activity() {
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const uint64_t back = g_back.load(), sent = g_sent.load();
+  char b[120];
+  std::snprintf(b, sizeof(b), "%llu sent, %llu back, last back %lld ms ago", (unsigned long long)sent, (unsigned long long)back,
+                back ? (long long)(now - g_last_back_ms.load()) : -1LL);
+  return b;
+}
 
 namespace {
 double NowMs() {
@@ -43,8 +56,23 @@ constexpr uint32_t kMaxBindings = 12;
 std::mutex g_cache_mu;
 std::vector<uint8_t> g_cache_blob;
 std::string g_cache_file;   // optional copy on disk, so a new process starts warm too
+// Slow phones (Redmi with PowerVR, 2026-12-29: a photo was taken while the shaders were still being prepared): once one shader has taken
+// this long, finished ones are shared at once instead of at the end, and two devices never build the same one at the same time.
+std::atomic<bool> g_slow_compile{false};
+uint64_t g_cache_version = 0;   // counts the changes of g_cache_blob
+bool g_cache_unsaved = false;
+double g_cache_saved_ms = 0;
+std::set<uint64_t> g_compiling;
+std::condition_variable g_compiled_cv;   // with g_cache_mu
+
+double SlowCompileMs() {
+  static const double ms = std::getenv("LKRL_SLOW_COMPILE_MS") ? std::atof(std::getenv("LKRL_SLOW_COMPILE_MS")) : 500.0;   // for tests
+  return ms;
+}
 
 void SaveBlobLocked() {
+  g_cache_unsaved = false;
+  g_cache_saved_ms = NowMs();
   if (g_cache_file.empty() || g_cache_blob.empty()) return;
   const std::string tmp = g_cache_file + ".tmp";
   FILE* f = std::fopen(tmp.c_str(), "wb");
@@ -87,12 +115,16 @@ void NoteStep(const char* what, uint32_t hash, size_t bytes) {
 }
 // Waits for a fence without trusting the driver to come back: on the Zenfone 9 (Adreno 730, driver 0615) vkWaitForFences ignored its own
 // time limit after a GPU reset, so a hung merge never ended (2026-12-27). A thread of its own asks for the state and is left behind if even
-// that blocks. The thread touches only what it holds itself.
-VkResult WatchFence(VkDevice dev, VkFence fence, double limit_ms) {
+// that blocks. The thread touches only what it holds itself. It also hands the work in, because vkQueueSubmit can block on a lost device too.
+VkResult WatchFence(VkDevice dev, VkQueue queue, VkCommandBuffer cmd, VkFence fence, double limit_ms) {
   struct Watch { std::mutex mu; std::condition_variable cv; VkResult result = VK_NOT_READY; std::atomic<bool> stop{false}; };
   auto w = std::make_shared<Watch>();
-  std::thread([w, dev, fence] {
-    VkResult r = VK_NOT_READY;
+  std::thread([w, dev, queue, cmd, fence] {
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    VkResult r = vkQueueSubmit(queue, 1, &si, fence);
+    if (r == VK_SUCCESS) r = VK_NOT_READY;
     while (r == VK_NOT_READY && !w->stop) {
       r = vkGetFenceStatus(dev, fence);
       if (r == VK_NOT_READY) std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -147,7 +179,11 @@ Gpu::Gpu() {
     if (no_half ? *no_half == '1' : pr.vendorID == 0x5143 && VK_VERSION_MINOR(pr.driverVersion) < 700) storage16_ = false;
     // The same drivers reset the GPU when one submission runs too long: short ones, and a single dispatch each after a hang.
     const char* cut = std::getenv("LKRL_CUT");   // dispatches in the first submission, 0 = never cut; for tests
-    cut_ = cut ? std::atoi(cut) : HangCount() > 0 ? 1 : vk_net_unsafe_ ? 4 : 0;
+    // PowerVR Rogue too: on a Redmi with a GE8320 (2026-12-29) no tile came back in 10 minutes and the 20 s limit never ended the wait.
+    // Not the newer PowerVR of the Pixel 10 and 11, which report another name.
+    const bool rogue = pr.vendorID == 0x1010 && std::strstr(pr.deviceName, "Rogue");
+    qualcomm_ = pr.vendorID == 0x5143;
+    cut_ = cut ? std::atoi(cut) : HangCount() > 0 ? 1 : vk_net_unsafe_ || rogue ? 4 : 0;
     cut_max_ = !cut && HangCount() > 0 ? 1 : 64;
     const char* watch = std::getenv("LKRL_WATCH");
     watch_ = watch ? *watch == '1' : cut_ > 0;
@@ -182,6 +218,7 @@ Gpu::Gpu() {
   {
     std::lock_guard<std::mutex> l(g_cache_mu);
     seed = g_cache_blob;
+    cache_version_ = g_cache_version;
   }
   VkPipelineCacheCreateInfo cci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
   cci.initialDataSize = seed.size();
@@ -212,18 +249,9 @@ Gpu::~Gpu() {
       for (auto kv : pipes) destroy(kv.second);
     }
     if (pcache_) {
-      size_t n = 0;
-      if (vkGetPipelineCacheData(dev_, pcache_, &n, nullptr) == VK_SUCCESS && n > 0) {
-        std::vector<uint8_t> blob(n);
-        if (vkGetPipelineCacheData(dev_, pcache_, &n, blob.data()) == VK_SUCCESS) {
-          blob.resize(n);
-          std::lock_guard<std::mutex> l(g_cache_mu);
-          if (blob.size() > g_cache_blob.size()) {
-            g_cache_blob.swap(blob);
-            SaveBlobLocked();
-          }
-        }
-      }
+      std::lock_guard<std::mutex> l(g_cache_mu);
+      if (g_slow_compile) takeSharedCacheLocked();
+      if (shareCacheLocked() || g_cache_unsaved) SaveBlobLocked();
       vkDestroyPipelineCache(dev_, pcache_, nullptr);
     }
     if (qpool_) vkDestroyQueryPool(dev_, qpool_, nullptr);
@@ -237,7 +265,18 @@ Gpu::~Gpu() {
 
 std::string Gpu::info() const { return srp::DeviceInfo(ctx_); }
 
-Buffer Gpu::alloc(size_t bytes, bool host_read) {
+void HostSync::fetch() {
+  if (!stale) return;
+  std::lock_guard<std::mutex> l(mu);   // another thread that reads the same buffer waits until it is up to date
+  if (!stale) return;
+  const double t0 = NowMs();
+  const VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, mem, 0, VK_WHOLE_SIZE};
+  vkInvalidateMappedMemoryRanges(dev, 1, &r);
+  if (us) *us += int64_t(1000.0 * (NowMs() - t0));
+  stale = false;
+}
+
+Buffer Gpu::alloc(size_t bytes, bool host_read, bool tracked) {
   Timed timer{stats_.alloc_ms};
   Buffer b;
   if (bytes == 0) bytes = 4;
@@ -281,7 +320,12 @@ Buffer Gpu::alloc(size_t bytes, bool host_read) {
   b.type = type;
   b.cached = (got & CA) != 0;
   b.coherent = (got & HC) != 0;
-  if (!b.coherent) noncoherent_.push_back(b);
+  static const bool sync_all = std::getenv("LKRL_SYNC_ALL") && std::getenv("LKRL_SYNC_ALL")[0] == '1';   // as before 2026-12-30, for comparisons
+  if (!b.coherent && tracked && !sync_all) {
+    tracked_.push_back(std::make_unique<HostSync>());
+    b.sync = tracked_.back().get();
+    b.sync->dev = dev_; b.sync->mem = b.mem; b.sync->us = &fetch_us_;
+  } else if (!b.coherent) noncoherent_.push_back(b);
   live_[b.buf] = b;
   return b;
 }
@@ -530,6 +574,9 @@ void Gpu::free(Buffer& b) {
   live_.erase(b.buf);
   for (size_t i = 0; i < noncoherent_.size(); ++i)
     if (noncoherent_[i].buf == b.buf) { noncoherent_.erase(noncoherent_.begin() + long(i)); break; }
+  if (b.sync)
+    for (size_t i = 0; i < tracked_.size(); ++i)
+      if (tracked_[i].get() == b.sync) { tracked_.erase(tracked_.begin() + long(i)); break; }
   if (b.map) vkUnmapMemory(dev_, b.mem);
   vkDestroyBuffer(dev_, b.buf, nullptr);
   vkFreeMemory(dev_, b.mem, nullptr);
@@ -574,7 +621,57 @@ Pipeline Gpu::pipeline(const uint32_t* spv, size_t spv_bytes, uint32_t nbind, ui
   return p;
 }
 
+// What other devices of this process have built since this one last looked.
+void Gpu::takeSharedCacheLocked() {
+  if (!pcache_ || cache_version_ == g_cache_version || g_cache_blob.empty()) return;
+  cache_version_ = g_cache_version;
+  VkPipelineCacheCreateInfo cci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  cci.initialDataSize = g_cache_blob.size();
+  cci.pInitialData = g_cache_blob.data();
+  VkPipelineCache other = VK_NULL_HANDLE;
+  if (vkCreatePipelineCache(dev_, &cci, nullptr, &other) != VK_SUCCESS) return;
+  vkMergePipelineCaches(dev_, pcache_, 1, &other);
+  vkDestroyPipelineCache(dev_, other, nullptr);
+}
+
+bool Gpu::shareCacheLocked() {
+  size_t n = 0;
+  if (!pcache_ || vkGetPipelineCacheData(dev_, pcache_, &n, nullptr) != VK_SUCCESS || n <= g_cache_blob.size()) return false;
+  std::vector<uint8_t> blob(n);
+  if (vkGetPipelineCacheData(dev_, pcache_, &n, blob.data()) != VK_SUCCESS) return false;
+  blob.resize(n);
+  g_cache_blob.swap(blob);
+  cache_version_ = ++g_cache_version;
+  g_cache_unsaved = true;
+  return true;
+}
+
 bool Gpu::compile(const Pipeline& p) {
+  const uint64_t key = uint64_t(p.code_hash) << 1 | (cfa_spec_[0] != 0);
+  bool mine = false;
+  if (g_slow_compile) {
+    std::unique_lock<std::mutex> l(g_cache_mu);
+    // Another device is building this one: its result is a cache hit here. The limit is for a driver that never comes back.
+    g_compiled_cv.wait_for(l, std::chrono::seconds(120), [&] { return g_compiling.count(key) == 0; });
+    mine = g_compiling.insert(key).second;
+    takeSharedCacheLocked();
+  }
+  const double t0 = NowMs();
+  const bool ok = build(p);
+  const double ms = NowMs() - t0;
+  if (ms >= SlowCompileMs()) g_slow_compile = true;
+  if (g_slow_compile) {
+    std::lock_guard<std::mutex> l(g_cache_mu);
+    // Shared as soon as it is worth more than the copy; on disk every few seconds, so closing the app loses little.
+    if (ms >= 0.2 * SlowCompileMs()) shareCacheLocked();
+    if (g_cache_unsaved && NowMs() - g_cache_saved_ms > 5000.0) SaveBlobLocked();
+    if (mine) g_compiling.erase(key);
+  }
+  if (mine) g_compiled_cv.notify_all();
+  return ok;
+}
+
+bool Gpu::build(const Pipeline& p) {
   VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
   const VkSpecializationMapEntry spec_map[3] = {{900, 0, 4}, {901, 4, 4}, {902, 8, 4}};
   const VkSpecializationInfo spec{3, spec_map, sizeof(cfa_spec_), cfa_spec_};
@@ -688,6 +785,7 @@ void Gpu::barrier() {
 void Gpu::dispatch(const Pipeline& p, VkDescriptorSet s, const void* push, uint32_t gx, uint32_t gy,
                    uint32_t gz) {
   if (hung_) return;
+  if (s == VK_NULL_HANDLE) { bad_pipe_ = true; return; }   // pool exhausted: submit() reports it, a driver may take the phone down with it
   if (!p.pipe) {
     Timed timer{stats_.pipeline_ms};
     if (!compile(p)) { bad_pipe_ = true; return; }   // submit() then reports the failure
@@ -762,25 +860,35 @@ bool Gpu::submit() {
   std::vector<VkMappedMemoryRange> ranges;
   for (const Buffer& b : noncoherent_)
     ranges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, b.mem, 0, VK_WHOLE_SIZE});
+  const size_t always = ranges.size();
+  for (const auto& t : tracked_) if (t->dirty.exchange(false)) ranges.push_back({VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, t->mem, 0, VK_WHOLE_SIZE});
   const double t_flush = NowMs();
   if (!ranges.empty()) vkFlushMappedMemoryRanges(dev_, uint32_t(ranges.size()), ranges.data());   // CPU writes -> GPU
+  ranges.resize(always);
   stats_.coherency_ms += NowMs() - t_flush;
   vkResetFences(dev_, 1, &fence_);
   const double t_queue = NowMs();
-  const VkResult rs = vkQueueSubmit(queue_, 1, &si, fence_);
+  ++g_sent;
+  const VkResult rs = watch_ ? VK_SUCCESS : vkQueueSubmit(queue_, 1, &si, fence_);   // watch_: WatchFence hands it in
   stats_.queue_ms += NowMs() - t_queue;
-  if (rs != VK_SUCCESS) { last_error = int(rs); return false; }
+  if (rs != VK_SUCCESS && rs != VK_ERROR_DEVICE_LOST) { last_error = int(rs); return false; }
   const double t_wait = NowMs();
   // Bounded wait (2026-12-09, Zenfone 9 AI2202 Adreno 730 driver 0615): a GPU hang there left this wait blocked
   // forever (LK-R 160 s+ with no progress, every later merge queued behind it). One submission normally takes
   // milliseconds; past kHangMs the device counts as hung: submit fails, the merge errors out, and nothing waits on
   // or frees this device again (free / destroy / ~Gpu leak instead of blocking in the driver).
   static const double kHangMs = std::getenv("LKRL_HANG_MS") ? std::atof(std::getenv("LKRL_HANG_MS")) : 0.0;
-  const double limit = kHangMs > 0 ? kHangMs : watch_ ? 12000.0 : 20000.0;   // the old Adreno driver resets the GPU after 10 s
-  VkResult rw = VK_TIMEOUT;
-  if (watch_) rw = WatchFence(dev_, fence_, limit);
+  const double limit = kHangMs > 0 ? kHangMs : watch_ && qualcomm_ ? 12000.0 : 20000.0;   // the old Adreno driver resets the GPU after 10 s
+  VkResult rw = rs == VK_SUCCESS ? VK_TIMEOUT : rs;
+  if (watch_) {
+    rw = WatchFence(dev_, queue_, cmd_, fence_, limit);
+    // The kernel resets the GPU after 10 s and may then report the fence as done: the work was thrown away, and the next call on this
+    // device blocks (Zenfone 9, 2026-12-29). Work this short never takes that long by itself.
+    if (qualcomm_ && rw == VK_SUCCESS && NowMs() - t_wait > 8000.0) rw = VK_ERROR_DEVICE_LOST;
+  }
   else while (rw == VK_TIMEOUT && NowMs() - t_wait < limit) rw = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, 1000000000ULL);
   stats_.wait_ms += NowMs() - t_wait;
+  if (rw == VK_SUCCESS) { ++g_back; g_last_back_ms = int64_t(NowMs()); }
   if (rw == VK_TIMEOUT || rw == VK_ERROR_DEVICE_LOST) {
     hung_ = true;
     g_hangs.fetch_add(1);
@@ -796,6 +904,7 @@ bool Gpu::submit() {
   }
   if (rw != VK_SUCCESS) last_error = 1000 + int(rw);
   const bool ok = rw == VK_SUCCESS;
+  for (const auto& t : tracked_) t->stale = true;   // invalidated when the CPU asks for them
   const double t_invalidate = NowMs();
   if (ok && !ranges.empty()) vkInvalidateMappedMemoryRanges(dev_, uint32_t(ranges.size()), ranges.data());   // GPU writes -> CPU
   stats_.coherency_ms += NowMs() - t_invalidate;

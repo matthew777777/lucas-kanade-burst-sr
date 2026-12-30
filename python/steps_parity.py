@@ -23,6 +23,7 @@ fp = lambda a: a.ctypes.data_as(C.POINTER(F))
 f32 = lambda a: np.ascontiguousarray(a, np.float32)
 rng = np.random.default_rng(5)
 A, B, LEVEL = 4e-4, 2e-6, 0.12
+WB = (2.0, 1.0, 1.4)
 TOL = 2e-3
 misses = 0
 
@@ -54,10 +55,10 @@ def images(s, h=96, w=112, K=12):
     cov = f32(cov * rng.uniform(.8, 1.2, cov.shape))
     D, zd = cov.astype(float), z.astype(float)
     cr = dict(g=.2, sigma=1., q=0., kn=.2) if s == 1 else dict(g=.9, sigma=.85, q=0., kn=.2)   # v2_config.cpp
-    for step, name, q in ((0, 'top_cut', P.top_cut(zd, s)), (1, 'shrink', P.shrink(zd, D, s, K, A, B, LEVEL)),
-                          (2, 'contrast + pepper' if s == 2 else 'contrast', P.contrast(zd, D, s, A, B, **cr))):
+    for step, name, q in ((0, 'top_cut', P.top_cut(zd, s)), (1, 'shrink', P.shrink(zd, D, s, K, A, B, LEVEL, wb=WB)),
+                          (2, 'contrast + pepper' if s == 2 else 'contrast', P.contrast(zd, D, s, A, B, **cr, wb=WB))):
         c = z.copy()
-        assert L.v2_step_image(step, s, h, w, K, F(A), F(B), F(LEVEL), fp(cov), fp(c)) == 0
+        assert L.v2_step_image(step, s, h, w, K, F(A), F(B), F(LEVEL), fp(f32(WB)), fp(cov), fp(c)) == 0
         report(f'{name} {s}x', c, q, zd)
     if s == 2:
         full = f32(np.full((3, H, W), K / (3 * s * s)))

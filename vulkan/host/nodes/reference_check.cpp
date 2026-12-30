@@ -39,7 +39,7 @@ void ReferenceCheck::RunLast(TileState& t) {
   const size_t n = size_t(t.h) * t.w;
   if (!last_value.ready()) { last_value.Alloc(t.gpu, (n + 8) * 4, true); last_spread.Alloc(t.gpu, n * 4); }
   float* p = last_value.as<float>() + n;
-  std::memcpy(p, value.as<float>() + n, 8 * 4);
+  std::memcpy(p, value.read<float>() + n, 8 * 4);
   p[2] *= t.cfg.restart_limit; p[3] *= t.cfg.restart_limit;
   Run(t, last_value, last_spread, kModeFresh);
 }

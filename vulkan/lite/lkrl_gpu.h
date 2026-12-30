@@ -11,10 +11,13 @@
 // mapped (device-local + host-visible when the heap offers it: unified
 // memory on Apple and Mali).
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +30,19 @@ struct Context;
 
 namespace lkrl {
 
+// Host-cached memory that is not coherent has to be flushed after the CPU wrote it and invalidated before the CPU reads it. Doing that to
+// every such buffer around every submission cost 1 s of worker time in a 16 frame merge (2026-12-30, Mali-G615: ~90 MB per submission, of
+// which the CPU touches a few). A tracked buffer (Gpu::alloc) notes what the CPU does to it instead: Buffer::read / as / over.
+struct HostSync {
+  VkDevice dev = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  std::mutex mu;
+  std::atomic<bool> dirty{false};   // written by the CPU since the last submission
+  std::atomic<bool> stale{false};   // the GPU may have written it since the CPU last looked
+  std::atomic<int64_t>* us = nullptr;
+  void fetch();                     // stale -> the CPU sees what the GPU wrote
+};
+
 struct Buffer {
   VkBuffer buf = VK_NULL_HANDLE;
   VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -38,7 +54,11 @@ struct Buffer {
   // Gpu::image: a 2D array image in place of the buffer (buf and map stay null), read through a sampler or written as a storage image
   VkImage img = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
-  template <class T> T* as() const { return static_cast<T*>(map); }
+  HostSync* sync = nullptr;  // tracked; owned by the Gpu
+  // The CPU's ways in. Ask again after every submission: a pointer from before it neither shows the GPU's results nor gets writes flushed.
+  template <class T> T* as() const { if (sync) { sync->fetch(); sync->dirty = true; } return static_cast<T*>(map); }       // read and write
+  template <class T> const T* read() const { if (sync) sync->fetch(); return static_cast<const T*>(map); }
+  template <class T> T* over() const { if (sync) { sync->stale = false; sync->dirty = true; } return static_cast<T*>(map); }   // everything in it is written anew
 };
 
 struct Pipeline {
@@ -78,6 +98,7 @@ class Gpu {
   bool vkNetUnsafe() const { return vk_net_unsafe_ || HangCount() > 0; }
   // GPU hangs seen in this process (any Gpu; the JNI merge retries once on a fresh device after one).
   static int HangCount();   // a submission timed out or the device was lost (submit)
+  static std::string Activity();   // submissions sent and finished in this process, for the log of a running merge
   // Compiled pipelines are shared by every Gpu of the process; with a file they also survive it
   // (the app passes one in its code cache directory). Call before creating a Gpu.
   static void SetPipelineCacheFile(const std::string& path);
@@ -89,7 +110,8 @@ class Gpu {
   // host_read: the CPU reads this buffer (prior input, results): prefer a
   // HOST_CACHED memory type. Device-local host-visible memory is uncached for
   // the CPU on Mali, where CPU reads are an order of magnitude slower.
-  Buffer alloc(size_t bytes, bool host_read = false);
+  // tracked: every CPU access goes through Buffer::read / as / over, never through map.
+  Buffer alloc(size_t bytes, bool host_read = false, bool tracked = false);
   // Android: a storage buffer on an AHardwareBuffer (BLOB) shared with another device (LiteRT NPU, zero copy).
   // Empty Buffer when the device lacks VK_ANDROID_external_memory_android_hardware_buffer. free() releases it.
   Buffer importAhwb(void* ahardware_buffer, size_t bytes);
@@ -135,11 +157,15 @@ class Gpu {
   // GPU timestamp profiling per pipeline (ms accumulated over submits).
   void profile(bool on);
   bool profiling() const { return qpool_ != VK_NULL_HANDLE; }
-  const GpuStats& stats() const { return stats_; }
+  GpuStats stats() const { GpuStats s = stats_; s.coherency_ms += double(fetch_us_) * 1e-3; return s; }
   std::string profileReport() const;
 
  private:
   void barrier();
+  bool build(const Pipeline& p);
+  void takeSharedCacheLocked();   // both under g_cache_mu
+  bool shareCacheLocked();        // true: this device's cache was larger and is the shared one now
+  uint64_t cache_version_ = 0;    // the shared cache this device last took
   srp::Context* ctx_ = nullptr;
   bool hung_ = false;
   bool vk_net_unsafe_ = false;
@@ -147,6 +173,7 @@ class Gpu {
   bool fine_align_unsafe_ = false;
   int cut_ = 0, cut_max_ = 64, since_cut_ = 0;   // old Adreno drivers: submit after this many dispatches (0 = never), following their time
   bool cut_failed_ = false;
+  bool qualcomm_ = false;
   bool watch_ = false;                           // wait through WatchFence, and keep the hashes of what was sent
   std::vector<uint32_t> sent_;
   uint32_t vendor_ = 0, driver_ = 0;
@@ -177,7 +204,9 @@ class Gpu {
   std::vector<VkImage> kept_images_;   // textureOf
   VkSampler nearest_ = VK_NULL_HANDLE;
   void layoutNewImages();
-  std::vector<Buffer> noncoherent_;   // flushed before / invalidated after each submit
+  std::vector<Buffer> noncoherent_;   // not tracked: flushed before / invalidated after each submit
+  std::vector<std::unique_ptr<HostSync>> tracked_;
+  std::atomic<int64_t> fetch_us_{0};
   uint64_t ndispatch_ = 0;
   VkQueryPool qpool_ = VK_NULL_HANDLE;
   float ts_period_ns_ = 1.0f;

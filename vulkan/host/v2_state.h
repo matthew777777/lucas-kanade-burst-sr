@@ -35,13 +35,14 @@ struct GpuBuffer : lkrl::Buffer {
   GpuBuffer& operator=(const GpuBuffer&) = delete;
   ~GpuBuffer() { if ((map || img) && gpu_) gpu_->free(*this); }
   // on_host: the CPU reads it (cached memory)
-  void Alloc(lkrl::Gpu& g, size_t n, bool on_host = false) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.alloc(n, on_host); }
+  void Alloc(lkrl::Gpu& g, size_t n, bool on_host = false) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.alloc(n, on_host, true); }
   // w x h floats: a texture to read that is also a buffer to write (Gpu::linearTexture)
   bool Texture(lkrl::Gpu& g, int w, int h, size_t* row_pitch) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.linearTexture(uint32_t(w), uint32_t(h), VK_FORMAT_R32_SFLOAT, row_pitch); return ready(); }
   // An existing plane of half-float vec4 as a texture on its own memory (Gpu::textureOf)
   bool View(lkrl::Gpu& g, const lkrl::Buffer& of, int w, int h) { gpu_ = &g; static_cast<lkrl::Buffer&>(*this) = g.textureOf(of, uint32_t(w), uint32_t(h), VK_FORMAT_R16G16B16A16_SFLOAT, 8); return ready(); }
   bool ready() const { return map != nullptr || img != VK_NULL_HANDLE; }
  private:
+  using lkrl::Buffer::map;   // tracked: read / as / over (lkrl_gpu.h)
   lkrl::Gpu* gpu_ = nullptr;
 };
 

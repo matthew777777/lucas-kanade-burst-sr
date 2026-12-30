@@ -44,7 +44,9 @@ void main() {
     float vy = max(syy * inv - my * my, 0.0);
     float nv = 0.375 * (pc.a * max(my, 0.0) + pc.b);   // var of (R + 2G + B) / 4 for per-plane var a y + b
     float d = 1.0 / (vy + pc.clip * nv + 1e-12);
-    float au = (syu * inv - my * mu) * d, av = (syv * inv - my * mv) * d;
+    // pc.tau, pc.rpow: U and V of a grey with luma 1 in raw values (0, 0 in LK-R Lite): what weak structure is taken for
+    float ng = pc.clip * nv;
+    float au = (syu * inv - my * mu + pc.tau * ng) * d, av = (syv * inv - my * mv + pc.rpow * ng) * d;
     ab[i] = vec4(au, mu - au * my, av, mv - av * my);
     return;
   }

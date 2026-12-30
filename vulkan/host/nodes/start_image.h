@@ -12,6 +12,8 @@ class StartImage : public Node {
  public:
   explicit StartImage(TileState& t, const std::string& model_base);
   bool Run(TileState& t) override;
+  // The learned demosaic alone, rgb 3 x h x w; false = not in use here, or a device error. Needs nothing of the tile but the mosaic.
+  bool Demosaic(TileState& t, const float* mosaic, std::vector<float>* rgb);
   const float* view = nullptr;   // set before Run(): the reference as Bayer mosaic, h x w
 
  private:

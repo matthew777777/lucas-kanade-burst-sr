@@ -18,9 +18,10 @@ bool MotionStep::Run(TileState& t) {
   (means ? camera_.Reader(sums_means_, sums_wide_, name, "jact", "jactw", 6, 1u << 2) : sums_)({&t.cells, &t.gain, means ? &camera_.ImageTex(t.image) : &t.image, &t.raw, &t.weight, &partial_}, j, (t.w + 15) / 16, (t.h + 511) / 512, t.K);
   if (!t.gpu.submit()) return false;
   float* p = motion_.affine.as<float>();
+  const float* sums = partial_.read<float>();
   for (int k = 0; k < t.K; ++k) {
     double s27[27] = {0};
-    for (int wg = 0; wg < groups_; ++wg) for (int i = 0; i < 27; ++i) s27[i] += partial_.as<float>()[(size_t(k) * groups_ + wg) * 27 + i];
+    for (int wg = 0; wg < groups_; ++wg) for (int i = 0; i < 27; ++i) s27[i] += sums[(size_t(k) * groups_ + wg) * 27 + i];
     if (k == t.k0) continue;
     double A[6][7];
     int mm = 0;

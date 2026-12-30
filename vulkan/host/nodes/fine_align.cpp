@@ -32,7 +32,7 @@ bool FineAlign::Run(TileState& t) {
   if (!t.gpu.submit()) return false;
   std::vector<float>& fine = motion_.fine;
   if (fine.empty()) fine.assign(size_t(t.K) * nb * 2, 1e9f);
-  const float *o = offset_.as<float>(), *c = t.cells.as<float>(), *a = motion_.affine.as<float>();
+  const float *o = offset_.read<float>(), *c = t.cells.read<float>(), *a = motion_.affine.read<float>();
   moved = 0;
   for (int k = 0; k < t.K; ++k, a += 6)
     for (int by = 0; by < ny; ++by)

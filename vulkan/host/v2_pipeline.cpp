@@ -65,7 +65,7 @@ void Pipeline::Setup(const lkrl::TileSolveArgs& a, std::vector<float>* out, std:
   t.paper = prm.paper_parity;
   // Block CFA: the host steps read the Bayer view, as Lite's solver does (2026-12-19)
   t.bayer = (a.gpu->cfaShift() != 0 && prm.start_ref) ? prm.start_ref : a.frames;
-  std::memcpy(motion.affine.map, a.p, size_t(a.K) * 24);
+  std::memcpy(motion.affine.over<float>(), a.p, size_t(a.K) * 24);
 
   // Exposure / reference exposure (Lite: frame 0 is the reference); all 1 for a same-exposure burst. With a held-out frame the exposures
   // have K + 1 entries, the held-out one last.
@@ -77,14 +77,15 @@ void Pipeline::Setup(const lkrl::TileSolveArgs& a, std::vector<float>* out, std:
   // own units (predicted = e_k x) with clipped = 1 (2026-12-15 fix: the gain was applied twice and the clip marks read as huge signal).
   const size_t n = size_t(a.h) * a.w;
   if (t.half) {   // equal exposures; the rounding (1.4e-4 near white) is far below the noise there
-    __fp16* y = t.raw.as<__fp16>();
+    __fp16* y = t.raw.over<__fp16>();
     for (size_t i = 0; i < n * size_t(a.K); ++i) y[i] = a.frames[i];
   } else if (SameExposure(t.exposure)) {
-    std::memcpy(t.raw.map, a.frames, n * size_t(a.K) * 4);
+    std::memcpy(t.raw.over<float>(), a.frames, n * size_t(a.K) * 4);
   } else {
+    float* all = t.raw.over<float>();
     for (int k = 0; k < a.K; ++k) {
       const float *src = a.frames + size_t(k) * n, ek = t.exposure[size_t(k)];
-      float* dst = t.raw.as<float>() + size_t(k) * n;
+      float* dst = all + size_t(k) * n;
       for (size_t i = 0; i < n; ++i) dst[i] = src[i] >= prm.clip ? 1.0f : std::min(src[i] * ek, 0.9999f);
     }
   }
@@ -121,7 +122,7 @@ void Pipeline::Setup(const lkrl::TileSolveArgs& a, std::vector<float>* out, std:
   robust_start = t.paper ? 0 : cfg.robust_start;
   seed_average.has_reference = false;
   // the reference view: brackets in v2 units (clip marks of Lite's tile would read as signal 14x white)
-  start_image.view = t.hdr ? t.raw.as<float>() : (prm.start_ref ? prm.start_ref : a.frames);
+  start_image.view = t.hdr ? t.raw.read<float>() : (prm.start_ref ? prm.start_ref : a.frames);
 }
 
 bool Pipeline::Weights(bool robust) {
@@ -206,10 +207,10 @@ bool Pipeline::Run(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::v
   clock(kStageSolve);
 
   if (finished && post_chain.Good(t)) {
-    const float* x = post_chain.result.as<float>();
+    const float* x = post_chain.result.read<float>();
     a.x_final->assign(x, x + 3 * size_t(t.H) * t.W);
     out->clear(); weights->clear();
-    std::memcpy(a.p, motion.affine.map, size_t(a.K) * 24);
+    std::memcpy(a.p, motion.affine.read<float>(), size_t(a.K) * 24);
     if (t.cfg.residual_log) LogResidual(t);
     laps_("read_back");
     clock(kStageHost);
@@ -221,8 +222,8 @@ bool Pipeline::Run(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::v
     if (ring_floor_.On(t)) ring_floor_.Floors(t);
   }
   out->resize(3 * size_t(t.H) * t.W);
-  if (posted_) std::memcpy(out->data(), post_chain.result.map, out->size() * 4);
-  else if (t.output_planar) std::memcpy(out->data(), t.previous.map, out->size() * 4);
+  if (posted_) std::memcpy(out->data(), post_chain.result.read<float>(), out->size() * 4);
+  else if (t.output_planar) std::memcpy(out->data(), t.previous.read<float>(), out->size() * 4);
   else t.ReadImage(t.previous, out->data());
   laps_("read_back");
   if (t.cfg.residual_log && !t.hdr) LogResidual(t);
@@ -236,7 +237,7 @@ bool Pipeline::Run(const lkrl::TileSolveArgs& a, std::vector<float>* out, std::v
   DumpOutput(t, motion);
   if (kept.valid()) kept.get();
   laps_("weights_out");
-  std::memcpy(a.p, motion.affine.map, size_t(a.K) * 24);
+  std::memcpy(a.p, motion.affine.read<float>(), size_t(a.K) * 24);
   clock(kStageHost);
   // v2's own tile finishing (2026-12-19): the steps Lite ran on v2 tiles
   if (t.cfg.own_finish && a.x_final) {

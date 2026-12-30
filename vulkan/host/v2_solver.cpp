@@ -25,6 +25,9 @@ namespace lkrl {
 static std::atomic<TileSolverHook> g_tile_hook{nullptr};
 void SetTileSolverHook(TileSolverHook hook) { g_tile_hook.store(hook); }
 bool HasTileSolverHook() { return g_tile_hook.load() != nullptr; }
+static std::atomic<TileStartHook> g_start_hook{nullptr};
+void SetTileStartHook(TileStartHook hook) { g_start_hook.store(hook); }
+TileStartHook GetTileStartHook() { return g_start_hook.load(); }
 std::mutex& NpuSetupMutex() { static std::mutex m; return m; }
 static std::atomic<int> g_hook_tile[2]{{0}, {0}}, g_hook_align[2]{{0}, {0}};
 void SetTileSolverShape(int s, int tile, int align) {

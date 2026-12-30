@@ -65,7 +65,7 @@ bool ImageStep::Run(TileState& t) {
   const bool checked = reference_.last_spread.ready() || reference_.spread.ready();
   if (!checked && !everywhere_.ready()) {
     everywhere_.Alloc(t.gpu, size_t(t.h) * t.w * 4);
-    std::fill_n(everywhere_.as<float>(), size_t(t.h) * t.w, 1.0f);
+    std::fill_n(everywhere_.over<float>(), size_t(t.h) * t.w, 1.0f);
   }
   const lkrl::Buffer& off = reference_.last_spread.ready() ? reference_.last_spread : checked ? reference_.spread : everywhere_;   // where the solve is off the reference
   Spread(t, u, seed_.reference, full, off);

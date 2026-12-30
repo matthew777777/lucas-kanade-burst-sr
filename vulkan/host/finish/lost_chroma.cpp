@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "../v2_grey.h"
+
 namespace lkrv2 {
 namespace fin {
 namespace {
@@ -58,7 +60,7 @@ struct RowBox {
 
 // 2026-12-16: one streaming pass over rows (was ~25 whole planes of doubles, 80 MB and ~245 ms per 640 px tile on lapis).
 // Same arithmetic in the same order, bit-identical output. 2026-12-23: single precision (LOSTC_REAL) after the variance.
-void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H, int W, int s, float na, float nb, int K) {
+void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H, int W, int s, float na, float nb, int K, const std::array<float, 3>& grey) {
   const size_t n = size_t(H) * W;
   if (z.size() != 3 * n || ns.size() != n) return;
   if (std::getenv("LKRL_LOSTC_LOG")) {
@@ -93,7 +95,8 @@ void LostFrameChroma(std::vector<float>& z, const std::vector<float>& ns, int H,
         const double vy = std::max(m[3] - m[0] * m[0], 0.0);
         const double eps = std::max(double(na) * std::max(m[0], 0.0) + double(nb), 1e-12);   // single-frame luma noise
         Real* o = &v4[size_t(x) * 4];
-        const double au = (m[4] - m[0] * m[1]) / (vy + eps), av = (m[5] - m[0] * m[2]) / (vy + eps);
+        // eps pulls the slopes of weak structure towards a grey's (v2_grey.h), not towards 0: U = 0 is no grey in raw values
+        const double au = (m[4] - m[0] * m[1] + eps * (grey[0] - 1.0f)) / (vy + eps), av = (m[5] - m[0] * m[2] + eps * (grey[2] - 1.0f)) / (vy + eps);
         o[0] = Real(au); o[1] = Real(m[1] - au * m[0]);
         o[2] = Real(av); o[3] = Real(m[2] - av * m[0]);
         mk[x * 2] = Real(m[0]); mk[x * 2 + 1] = Real(vy);
@@ -148,7 +151,7 @@ void LostChroma(FinishState& f) {
   static const bool lostc = !(std::getenv("LKRL_LOSTC") && std::getenv("LKRL_LOSTC")[0] == '0');
   const SolveParams& prm = *f.a.prm;
   if (lostc && !f.noise.empty())
-    LostFrameChroma(*f.z, f.noise, f.H, f.W, prm.s, prm.noise_a, prm.noise_b, f.a.K);
+    LostFrameChroma(*f.z, f.noise, f.H, f.W, prm.s, prm.noise_a, prm.noise_b, f.a.K, GreyOf(prm.wb));
 }
 }  // namespace fin
 }  // namespace lkrv2

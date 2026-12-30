@@ -28,12 +28,12 @@ TileState::TileState(lkrl::Gpu& gpu_, const Model& model_, int h_, int w_, int K
 
 void TileState::SetExposure(const float* e) {
   hdr = false;
-  float* gm = gain.as<float>();
+  float* gm = gain.over<float>();
   for (int k = 0; k < K; ++k) { gm[k] = e ? e[k] : 1.0f; hdr = hdr || std::fabs(gm[k] - 1.0f) > 1e-3f; }
 }
 
 void TileState::WriteImage(lkrl::Buffer& b, const float* planar) const {
-  float* o = b.as<float>();
+  float* o = b.over<float>();
   for (int c = 0; c < 3; ++c)
     for (int Y = 0; Y < H; Y += 2) {
       const float* r0 = planar + (size_t(c) * H + Y) * W;
@@ -53,21 +53,21 @@ template <class T> void Unpack(const T* o, int H, int W, float* planar) {   // q
 }
 }  // namespace
 
-void TileState::ReadImage(const lkrl::Buffer& b, float* planar) const { Unpack(b.as<float>(), H, W, planar); }
+void TileState::ReadImage(const lkrl::Buffer& b, float* planar) const { Unpack(b.read<float>(), H, W, planar); }
 void TileState::ReadCoverage(float* planar) const {
-  if (half) Unpack(coverage.as<__fp16>(), H, W, planar); else Unpack(coverage.as<float>(), H, W, planar);
+  if (half) Unpack(coverage.read<__fp16>(), H, W, planar); else Unpack(coverage.read<float>(), H, W, planar);
 }
 
 void TileState::FillSamples(lkrl::Buffer& b, float v) const {
-  if (half) std::fill_n(b.as<uint16_t>(), b.bytes / 2, uint16_t(v == 0 ? 0 : 0x3c00));
-  else std::fill_n(b.as<float>(), b.bytes / 4, v);
+  if (half) std::fill_n(b.over<uint16_t>(), b.bytes / 2, uint16_t(v == 0 ? 0 : 0x3c00));
+  else std::fill_n(b.over<float>(), b.bytes / 4, v);
 }
 
 const float* TileState::HostSamples(const lkrl::Buffer& b, std::vector<float>* tmp) const {
-  if (!half) return b.as<float>();
+  if (!half) return b.read<float>();
   const size_t n = Samples();
   tmp->resize(n);
-  const __fp16* p = b.as<__fp16>();
+  const __fp16* p = b.read<__fp16>();
   for (size_t i = 0; i < n; ++i) (*tmp)[i] = p[i];
   return tmp->data();
 }

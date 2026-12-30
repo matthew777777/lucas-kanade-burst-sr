@@ -42,7 +42,7 @@ bool SeedAverage::Run(TileState& t) {
   camera_.image_fresh = false;
   Mean(t, mean_, t.image, image_mean_);
   if (!t.gpu.submit()) return false;
-  t.mean = std::max(image_mean_.as<float>()[3], 1e-4f);
+  t.mean = std::max(image_mean_.read<float>()[3], 1e-4f);
   t.gpu.begin();
   return true;
 }
