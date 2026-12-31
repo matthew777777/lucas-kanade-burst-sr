@@ -15,12 +15,23 @@
 #include <algorithm>
 #include <cstddef>
 #include <vector>
+#include "v2_flat.h"
 #include "v2_topcut.h"
 
 namespace lkrv2 {
 struct ShrinkCfg { float kl = 1.2f, kc = 1.5f, floor = 0.25f, up = 3.0f, floor2 = 0.75f; int lv = 2; const float *nl = nullptr, *nc = nullptr; float grey[3] = {1, 1, 1}; };   // grey: v2_grey.h
-// z: planar R, G, B in place. frames[i] = frames kept at pixel i.
-inline void Shrink(float* z, const float* frames, int H, int W, float a, float b, const ShrinkCfg& c) {
+// z: planar R, G, B in place. frames[i] = frames kept at pixel i. flat (2026-12-30, v2_flat.h): where there is only noise, less luma grain
+// stays than the floors, in three sizes; flat->map is filled for the texture add-back.
+struct ShrinkFlat {
+  FlatCfg cfg;
+  int s = 1, ch = 0, cw = 0, hh = 0, hw = 0;
+  std::vector<float> cells, finest, map;   // map: on 2 x 2 px, like the strengths
+  float at(int y, int x) const {
+    const int a = y / 2, b = x / 2, c = std::clamp(y & 1 ? a + 1 : a - 1, 0, hh - 1), d = std::clamp(x & 1 ? b + 1 : b - 1, 0, hw - 1);
+    return 0.5625f * map[size_t(a) * hw + b] + 0.1875f * (map[size_t(a) * hw + d] + map[size_t(c) * hw + b]) + 0.0625f * map[size_t(c) * hw + d];
+  }
+};
+inline void Shrink(float* z, const float* frames, int H, int W, float a, float b, const ShrinkCfg& c, ShrinkFlat* flat = nullptr) {
   if (H < 48 || W < 48) return;
   const size_t P = size_t(H) * W;
   static const float k5[3] = {6.0f / 16, 4.0f / 16, 1.0f / 16};
@@ -61,6 +72,14 @@ inline void Shrink(float* z, const float* frames, int H, int W, float a, float b
   half(frames, e.data(), false);
   TopCutSep(nv.data(), nv.data(), t.data(), hh, hw, k5, 2, 1);
   for (size_t i = 0; i < Q; ++i) nv[i] = (a * std::max(nv[i], 0.0f) + b) / std::max(e[i], 1.0f);
+  const bool fl_on = flat && flat->cfg.strength > 0 && c.lv == 2 && c.up > 0;
+  if (flat) flat->map.clear();
+  if (fl_on) {
+    FlatMap(z, nv.data(), H, W, flat->s, c.nl, flat->cfg, &flat->cells, &flat->finest, &flat->ch, &flat->cw);
+    flat->hh = hh; flat->hw = hw; flat->map.resize(Q);
+    for (int y = 0; y < hh; ++y) for (int x = 0; x < hw; ++x) flat->map[size_t(y) * hw + x] = FlatAt(flat->cells, flat->ch, flat->cw, 4 * flat->s, y, x);
+    FlatSpots(z, nv.data(), H, W, flat->s, c.nl, flat->cfg, flat->finest, flat->ch, flat->cw, &flat->map);
+  }
   {
     float* o = z;
     TopCutSep(o, lo.data(), t.data(), H, W, k5, 2, 1);
@@ -83,6 +102,7 @@ inline void Shrink(float* z, const float* frames, int H, int W, float a, float b
         }
       } else
         for (size_t i = 0; i < Q; ++i) up[i] = std::max(1.0f - f * nv[i] / std::max(e[i], 1e-20f), fl);
+      if (fl_on) for (size_t i = 0; i < Q; ++i) up[i] += flat->map[i] * (flat->cfg.keep[l] - up[i]);
       for (int y = 0; y < H; ++y) {
         full(up.data(), y, wr.data());
         const size_t i0 = size_t(y) * W;
@@ -94,6 +114,7 @@ inline void Shrink(float* z, const float* frames, int H, int W, float a, float b
       if (l + 1 < L) { lo.swap(lo2); v.swap(v2); }
     }
     for (size_t i = 0; i < P; ++i) o[i] += lo[i];
+    if (fl_on) for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) o[size_t(y) * W + x] -= flat->at(y, x) * (1.0f - flat->cfg.keep[2]) * v2[size_t(y) * W + x];
   }
   // Colour: the finest size on full resolution, the coarser ones (blotches; one size more than luma) on 2 x 2 means of the smoothed plane.
   // kHalf = noise power the means keep of each size (1.00 of the smoothing before it), so the limits stay the measured ones.

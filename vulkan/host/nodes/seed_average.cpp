@@ -6,7 +6,7 @@
 
 namespace lkrv2 {
 SeedAverage::SeedAverage(TileState& t, CameraModel& camera, MotionField& motion)
-    : Node("seed_average"), camera_(camera), motion_(motion), weigh_(t, name, "data2", 7), average_(t, name, "seedavg", 6), mean_(t, name, "mean", 4), mean_coverage_(t, name, "meand", 4) {
+    : Node("seed_average"), camera_(camera), motion_(motion), weigh_(t, name, "datav2", 7), average_(t, name, "seedavg", 6), mean_(t, name, "mean", 4), mean_coverage_(t, name, "meand", 4) {
   const size_t n = 4 + 3 * size_t((t.W + 31) / 32) * ((t.H + 31) / 32);
   coverage_mean_.Alloc(t.gpu, n * 4);
   image_mean_.Alloc(t.gpu, n * 4, true);
@@ -29,11 +29,9 @@ bool SeedAverage::Run(TileState& t) {
   motion_.Build();
   auto q = t.Params<DataParams>();
   q.robust_k = 2.0f; q.noise_a = t.noise_a; q.noise_b = t.noise_b;
-  const bool means = camera_.MeanForm() && camera_.Textured();
-  if (t.half && camera_.BlockForm() && t.cfg.plane_textures && camera_.Textured()) {   // 1x: 4 x 2 samples per thread
-    if (!weigh_block_) weigh_block_ = std::make_unique<Pass>(t, name, "datav2t", 7, 48, 0, 1u << 2);
-    camera_.PerSampleBlock(*weigh_block_, {&t.cells, &t.gain, &camera_.StartTex(t), &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
-  } else camera_.PerSample(means ? camera_.Reader(weigh_means_, weigh_wide_, name, "data2t", "data2tw", 7, 1u << 2) : weigh_, {&t.cells, &t.gain, means ? &camera_.StartTex(t) : &t.image, &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
+  // 4 x 2 samples per thread (tiles are whole multiples of 16 px)
+  if (camera_.Textured()) camera_.PerSampleBlock(camera_.Reader(weigh_textured_, weigh_wide_, name, "datav2t", "datav2tw", 7, 1u << 2), {&t.cells, &t.gain, &camera_.StartTex(t), &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
+  else camera_.PerSampleBlock(weigh_, {&t.cells, &t.gain, &t.image, &t.raw, &t.weight, &t.weighted_residual, &t.weight_g2}, q);
   camera_.Transpose(t.weighted_residual, t.previous, t.weight_g2, t.coverage);
   Mean(t, mean_coverage_, t.coverage, coverage_mean_);
   auto u = t.Params<SeedAvgParams>();

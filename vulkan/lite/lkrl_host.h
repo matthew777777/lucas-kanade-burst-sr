@@ -84,6 +84,13 @@ struct LkFitComparison {
 LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
                              const std::array<double, 6>& seed,
                              const std::array<double, 6>& candidate);
+// How much of the scene agrees with two alignments (2026-12-30): blocks of 16 x 16 px whose pattern matches (correlation over 0.5, whatever
+// the brightness), among those both alignments cover. Errors, mean or squared, follow the brightest thing: at night one passing car outweighs
+// the whole street (183954, 183957: 4 of 9 frames were aligned to the car, 80 .. 270 px off).
+struct LkAgreement { int seed = 0, candidate = 0, blocks = 0; };
+// off: px of the blocks that do not match under the candidate are set to NaN in it (a copy of mov; LkAffine leaves them out)
+LkAgreement LkCompareScene(const LkRef& ref, const float* mov, const std::array<double, 6>& seed, const std::array<double, 6>& candidate,
+                           std::vector<float>* off = nullptr);
 // LkAffine's pieces for the batched GPU version (lkrl_gpulk): the moving image's pyramid (same
 // blur / decimation as LkAffine) and its 6x6 solve.
 std::vector<std::vector<double>> LkMovPyramid(const LkRef& ref, const float* mov);

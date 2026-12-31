@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 RawLens contributors
 // SPDX-License-Identifier: Apache-2.0
-// Better start: the average of all frames where they agree with the reference's demosaic (Cauchy, k = 2), that demosaic where they do not
-// reach. Own submission; TileState::mean = mean of the result. Keeps the reference's demosaic for the pull of ImageStep.
+// Better start: the average of all frames where they agree with the reference's demosaic (one weight per 2 x 2 block: full
+// within 2 sigma, squared Cauchy beyond), that demosaic where they do not reach. Own submission; TileState::mean = mean of
+// the result. Keeps the reference's demosaic for the pull of ImageStep.
 #pragma once
 #include <memory>
 
@@ -21,8 +22,7 @@ class SeedAverage : public Node {
   CameraModel& camera_;
   MotionField& motion_;
   Pass weigh_, average_, mean_, mean_coverage_;
-  std::unique_ptr<Pass> weigh_wide_;   // CameraModel::Wide
-  std::unique_ptr<Pass> weigh_means_, weigh_block_;   // CameraModel::MeanForm
+  std::unique_ptr<Pass> weigh_textured_, weigh_wide_;   // CameraModel::Textured, Wide
   GpuBuffer coverage_mean_, image_mean_;
 };
 }  // namespace lkrv2

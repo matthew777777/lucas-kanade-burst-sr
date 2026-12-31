@@ -62,13 +62,15 @@ python python/preview.py output/merged_2x.dng merged_2x.png                 # a 
 ## How it works
 
 1. **Noise** is measured from the burst itself; noise values stored in the files are ignored.
-2. **Alignment**: every frame is matched to the reference frame, coarse to fine, down to a fraction of a pixel.
+2. **Alignment**: every frame is matched to the reference frame, coarse to fine, down to a fraction of a pixel. An alignment has to
+   fit most of the scene, so a bright car in a dark street does not pull the frames with it.
 3. **Start image**: the learned demosaic of the reference frame, averaged with the aligned frames.
 4. **Solve**: the camera model (move, blur over the pixel, keep one colour) predicts every RAW sample from the image; the image is
    corrected until prediction and samples agree. The motion is refined in between.
 5. **Frame check**: samples that disagree with the solve or the reference by more than the noise allows lose their weight, so moving
    people and leaves leave no ghosts. Where hardly a frame is left, the reference frame takes over.
 6. **Finish**: checker pattern and noise removal per detail size, then a little contrast for detail that is above the noise.
+   Where a wide area holds nothing but noise, such as a night sky, more of the grain goes (`vulkan/host/v2_flat.h`, `LKRV2_FLAT=0` = off).
 
 ### Exposure brackets (HDR)
 

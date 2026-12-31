@@ -581,6 +581,37 @@ LkFitComparison LkCompareFits(const LkRef& ref, const float* mov,
   return fit;
 }
 
+LkAgreement LkCompareScene(const LkRef& ref, const float* mov, const std::array<double, 6>& seed, const std::array<double, 6>& candidate,
+                           std::vector<float>* off) {
+  constexpr int B = 16;
+  const int h = ref.hs[0], w = ref.ws[0];
+  const double* r = ref.r[0].data();
+  auto match = [&](const std::array<double, 6>& p, int y0, int x0) {   // correlation of the block, -2 = partly outside
+    double sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
+    for (int i = y0; i < y0 + B; i += 2)   // every fourth pixel is plenty
+      for (int j = x0; j < x0 + B; j += 2) {
+        const double x = p[0] * (j + 0.5) + p[1] * (i + 0.5) + p[2] - 0.5, y = p[3] * (j + 0.5) + p[4] * (i + 0.5) + p[5] - 0.5;
+        if (!(x >= 0 && y >= 0 && x < w - 1 && y < h - 1)) return -2.0;
+        const int ix = int(x), iy = int(y);
+        const double a = tap(r, size_t(iy) * w + ix, w, x - ix, y - iy), b = mov[size_t(i) * w + j];
+        sa += a; sb += b; aa += a * a; bb += b * b; ab += a * b;
+      }
+    constexpr double n = B * B / 4;
+    const double va = aa - sa * sa / n, vb = bb - sb * sb / n;
+    return va > 0 && vb > 0 ? (ab - sa * sb / n) / std::sqrt(va * vb) : 0.0;
+  };
+  LkAgreement o;
+  if (off) off->assign(size_t(h) * w, std::numeric_limits<float>::quiet_NaN());
+  for (int y = 0; y + B <= h; y += B)
+    for (int x = 0; x + B <= w; x += B) {
+      const double s = match(seed, y, x), c = s > -2.0 ? match(candidate, y, x) : -2.0;
+      if (off && c > 0.5) for (int i = y; i < y + B; ++i) std::copy_n(mov + size_t(i) * w + x, B, off->data() + size_t(i) * w + x);
+      if (c <= -2.0) continue;
+      ++o.blocks; o.seed += s > 0.5; o.candidate += c > 0.5;
+    }
+  return o;
+}
+
 std::vector<std::vector<double>> LkMovPyramid(const LkRef& ref, const float* mov) {
   const int levels = int(ref.r.size());
   std::vector<Img> M(static_cast<size_t>(levels));

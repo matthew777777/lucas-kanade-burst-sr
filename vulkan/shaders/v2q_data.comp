@@ -7,7 +7,7 @@
 //   VAR 1 (weights)  W, R = g W (v - y) for the Z step that follows, fwd, G = g^2 W (brackets: coverage input), res (MODE_RES)
 //   VAR 3 (weights with the reference self-check) W, fwd, res and resr = the residual against the reference-only image zr, one
 //                    warp for both; no R / G (v2q_rboxq.comp writes R)
-//   VAR 2 (P1 seed)  N = w g y, G = w g^2, w = Cauchy agreement with the reference demosaic in z
+//   (VAR 2, the seed average's sums: v2q_datav.comp, one weight per 2 x 2 block)
 // W = valid clip (a m + b) / var [/ (1 + (r / (k sqrt var))^2)], var = a max(v, 0) + b; clip: y < 1, or with MODE_CENSOR a
 // clipped sample counts while v < 1. Parameters: DataParams below.
 layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
@@ -28,18 +28,8 @@ layout(push_constant) uniform DataParams {   // same block in the C++ host: v2_p
 #ifndef VAR
 #define VAR 0
 #endif
-#if VAR == 12   // VAR 2 at 2x from the image of 2 x 2 means (v2q_toimg.comp)
-#undef VAR
-#define VAR 2
-#define TEXZ
-#endif
 layout(local_size_x = 16, local_size_y = 16) in;
-#ifdef TEXZ
-layout(binding = 2) uniform highp sampler2D zt;
-#define ZTEX zt
-#else
 layout(std430, binding = 2) readonly buffer ZB { vec4 z[]; };
-#endif
 layout(std430, binding = 3) readonly buffer YB { LR1 y[]; };
 #if VAR == 0
 layout(std430, binding = 4) readonly buffer WB { LR1 wsq[]; };
@@ -52,7 +42,7 @@ layout(std430, binding = 6) writeonly buffer RR { LR1 resr[]; };
 #else
 layout(std430, binding = 5) writeonly buffer RB { LR1 R[]; };
 #endif
-#if VAR == 1 || VAR == 2
+#if VAR == 1
 layout(std430, binding = 6) writeonly buffer GO { LR1 Gw[]; };
 #endif
 #if VAR == 1 || VAR == 3
@@ -111,13 +101,5 @@ void main() {
   if ((pc.mode & MODE_RES) != 0) res[n] = LR1(RSC * (ok && !((pc.mode & MODE_NOCLIP) != 0 && k == pc.k0 && yy >= 1.0) ? v - yy : 0.0));
   fwd[n] = LR1(v);
 #endif
-#else
-  float var = pc.noise_a * max(v, 0.0) + pc.noise_b;
-  float r = v - yy;
-  if (v >= 0.97 * g) r = max(r, 0.0);
-  float t = r / (pc.robust_k * sqrt(var));
-  float w = (ok && yy < 1.0) ? 1.0 / (1.0 + t * t) : 0.0;
-  R[q] = LR1(g * yy * w);
-  Gw[q] = LR1(g * g * w);
 #endif
 }

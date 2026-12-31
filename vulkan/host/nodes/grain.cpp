@@ -15,7 +15,7 @@ namespace {
 // energy, N = its expected noise energy from the burst's own fit (a x level + b over K frames, white-noise filter gain), so flat
 // noisy areas get little back and texture gets nearly gk.
 void GrainBack(float* x, const float* z, int H, int W, const float wb[3], float gk, int filt, bool wiener = false, float na = 0,
-               float nb = 0, int K = 1, float g0 = 0, float band = 0) {
+               float nb = 0, int K = 1, float g0 = 0, float band = 0, const ShrinkFlat* flat = nullptr) {
   const size_t HW = size_t(H) * W;
   std::vector<float> l(HW), t(HW);
   for (size_t i = 0; i < HW; ++i)
@@ -69,6 +69,7 @@ void GrainBack(float* x, const float* z, int H, int W, const float wb[3], float 
       l[i] *= f0 + (1.0f - f0) * wg;
     }
   }
+  if (flat && !flat->map.empty()) for (int Y = 0; Y < H; ++Y) for (int X = 0; X < W; ++X) l[size_t(Y) * W + X] *= 1.0f - flat->at(Y, X);   // nothing but noise to bring back there
   for (int c = 0; c < 3; ++c) { float* o = x + size_t(c) * HW; const float f = gk / wb[c]; for (size_t i = 0; i < HW; ++i) o[i] += f * l[i]; }
 }
 }  // namespace
@@ -77,7 +78,7 @@ bool GrainNode::Run(TileState& t) {
   const std::vector<float>& p = t.opt.grain;
   std::vector<float> z(t.out->size());
   t.ReadImage(t.image_copy, z.data());
-  GrainBack(t.out->data(), z.data(), t.H, t.W, t.prm->wb.data(), p[0], int(p[1]), p[2] != 0, t.noise_a, t.noise_b, t.K, p[3], p[4]);
+  GrainBack(t.out->data(), z.data(), t.H, t.W, t.prm->wb.data(), p[0], int(p[1]), p[2] != 0, t.noise_a, t.noise_b, t.K, p[3], p[4], &t.flat);
   return true;
 }
 }  // namespace lkrv2

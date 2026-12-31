@@ -168,6 +168,10 @@ using PriorFactory = std::function<PriorFn(float a, float b, float sigma, const 
 // DCT, else 2. Exposed so the NPU prior can be compiled for the real tile size before the first merge.
 int AutoTileSize(int w, int h, int s, int overlap, int align);
 
+// Exposures of a bracket: somewhere between two of them there is a step of half a stop or more. Auto exposure that is still settling
+// drifts in small steps instead (2026-12-29, Xiaomi 13 Ultra: ISO 148 -> 99 over 8 frames); such a burst merges as an ordinary one, with a
+// measured gain per frame.
+bool IsBracket(std::vector<float> exposures);
 bool MergeFull(Gpu* gpu, const std::vector<RawFrame>& frames, int W, int H, const int cfa[4],
                const float black[4], float white, const std::array<float, 3>& wb, const FullParams& prm,
                const PriorFactory& make_prior, std::vector<float>* rgb_out, int* out_w, int* out_h,

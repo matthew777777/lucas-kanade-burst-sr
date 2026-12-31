@@ -22,8 +22,9 @@ class PostChain : public Node {
   bool Finish(TileState& t, const PostParams& p, const GpuBuffer& image, const GpuBuffer& spare);
   Pass low_pass_, notch_, split_, luma_, strengths_, colour1_, colour2_, colour3_, join_, contrast_, grain_;
   Pass kept_, demosaic_, floors_, lost1_, lost2_, lost3_, lost4_, lost5_, lost6_, lost7_;
+  Pass cells_, near_, rows_, area_, flat_;   // where there is only noise (v2_flat.h)
   Pass notches_, donors_, highlights_;
-  GpuBuffer a_, b_, luma2_, power_, coarse_, power2_, strength_, band_, band2_, finest_, change_, squares_;   // the last nine: 2 x 2 means
+  GpuBuffer a_, b_, luma2_, power_, coarse_, power2_, strength_, band_, band2_, finest_, change_, squares_, cell1_, cell2_, cell3_, cell4_, cell5_;   // the last nine: 2 x 2 means
   GpuBuffer reference_, frames_, few_, model_, cov_, spread_, left_, rest_, donor_, check_;
 };
 }  // namespace lkrv2

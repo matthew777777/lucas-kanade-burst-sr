@@ -35,7 +35,8 @@ bool ShrinkNode::Run(TileState& t) {
   c.lv = std::clamp(int(t.cfg.shrink[2]), 1, 3); c.nl = nl[t.s - 1]; c.nc = nc[t.s - 1];
   const auto grey = GreyOf(prm.wb);
   std::copy(grey.begin(), grey.end(), c.grey);
-  Shrink(out.data(), fr.data(), t.H, t.W, t.noise_a, t.noise_b, c);
+  t.flat.cfg = t.cfg.flat[t.s - 1]; t.flat.s = t.s;
+  Shrink(out.data(), fr.data(), t.H, t.W, t.noise_a, t.noise_b, c, &t.flat);
   return true;
 }
 }  // namespace lkrv2

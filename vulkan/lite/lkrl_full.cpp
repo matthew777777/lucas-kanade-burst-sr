@@ -710,17 +710,56 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
   const Grid cg = full_ctx ? full_grid_c : g;
   const int bin = std::max(cg.w, cg.h) >= 2048 ? 4 : 2;
   std::vector<std::array<double, 6>> P(K, {1, 0, 0, 0, 1, 0});
-  // Per-frame exposure gain (AE steps inside a burst: up to 4% measured),
-  // ratio of medians of the binned grey frames -- an uncompensated step
-  // biases the merge and makes every robust / temporal test see "motion".
+  // Per-frame exposure gain: an uncompensated step biases the merge and makes every robust / temporal test see "motion". Auto exposure can
+  // still be settling during the burst (2026-12-29: x 1.48 over 8 frames). Two steps, both on the binned grey frames:
+  //  - before the alignment, from equal brightness ranks (RankGain). Ranks follow any gain; a median over "bins above 0.01" did not, it dropped
+  //    more bins of the darker frame and read x 1.20 for x 1.48;
+  //  - after it, from the same places in both frames (PlaceGain): moving lights change the ranks too (x 1.01 read for x 1.2).
   std::vector<float> gain(K, 1.0f);
-  auto median_of = [](const std::vector<float>& v) {
-    std::vector<float> u;
-    u.reserve(v.size());
-    for (float x : v) if (x > 0.01f && x < 0.9f) u.push_back(x);
-    if (u.empty()) return 0.0f;
-    std::nth_element(u.begin(), u.begin() + u.size() / 2, u.end());
-    return u[u.size() / 2];
+  constexpr float kGainMax = 3.0f, kGainStep = 0.002f;   // beyond: not an exposure drift; below: left alone
+  auto ranks = [](const std::vector<float>& v) {
+    std::vector<float> u, q;
+    u.reserve(v.size() / 2 + 1);
+    for (size_t i = 0; i < v.size(); i += 2) if (std::isfinite(v[i])) u.push_back(v[i]);
+    if (u.size() < 256) return q;
+    for (int r = 6; r <= 17; ++r) {   // 30 .. 85 %
+      const auto at = u.begin() + std::ptrdiff_t(u.size() * size_t(r) / 20);
+      std::nth_element(u.begin(), at, u.end());
+      q.push_back(*at);
+    }
+    return q;
+  };
+  auto RankGain = [&](const std::vector<float>& a, const std::vector<float>& b) {
+    std::vector<float> r;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+      if (a[i] > 0.002f && b[i] > 0.002f && a[i] < 0.8f && b[i] < 0.8f) r.push_back(a[i] / b[i]);
+    if (r.size() < 3) return 1.0f;
+    std::nth_element(r.begin(), r.begin() + r.size() / 2, r.end());
+    const float g = r[r.size() / 2];
+    return g > 1.0f / kGainMax && g < kGainMax ? g : 1.0f;
+  };
+  // Median of reference / frame over the bins that fall on each other (q: bin of the frame -> reference), chosen by the mean of both sides:
+  // chosen by one side, noise and small misfits pull the ratio away from 1. Bins off by more than the limit moved or flicker: left out.
+  auto PlaceGain = [](const std::vector<float>& ref, const std::vector<float>& mov, int bw, int bh, const std::array<double, 6>& q, float g) {
+    std::vector<float> r;
+    for (const float limit : {0.30f, 0.12f, 0.08f, 0.08f}) {
+      r.clear();
+      for (int i = 1; i < bh - 1; i += 2)
+        for (int j = 1 + (i >> 1 & 1); j < bw - 1; j += 2) {
+          const double x = q[0] * (j + 0.5) + q[1] * (i + 0.5) + q[2] - 0.5, y = q[3] * (j + 0.5) + q[4] * (i + 0.5) + q[5] - 0.5;
+          if (!(x >= 0 && y >= 0 && x < bw - 1 && y < bh - 1)) continue;
+          const int ix = int(x), iy = int(y);
+          const float fx = float(x - ix), fy = float(y - iy), *a = &ref[size_t(iy) * bw + ix];
+          const float v = (1 - fy) * ((1 - fx) * a[0] + fx * a[1]) + fy * ((1 - fx) * a[bw] + fx * a[bw + 1]);
+          const float m = g * mov[size_t(i) * bw + j], s = 0.5f * (v + m);
+          if (!(s > 0.006f && s < 0.6f) || std::fabs(v - m) > limit * s) continue;
+          r.push_back(v / m);
+        }
+      if (r.size() < 500) return g;
+      std::nth_element(r.begin(), r.begin() + r.size() / 2, r.end());
+      g *= r[r.size() / 2];
+    }
+    return g;
   };
   auto alignmentGrey = [&](const RawFrame& frame, int* bw, int* bh) {
     if (hdr) {   // bracket: near-clipped bins (raw units) carry no exposure-consistent signal -> NaN, skipped by LK
@@ -768,7 +807,11 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
       const float exp_ratio = kShorter ? ej / ek : ek / ej;
       for (size_t i = 0; i < A.size(); ++i) {
         const float a = A[i], b = B[i];
-        if (!(a >= lo && a < hi) || !(b >= lo / exp_ratio * 0.5f) || !(b < hi)) continue;
+        if (!(a < hi) || !(b < hi) || !(b > 0.0f)) continue;
+        // chosen by both sides: chosen by the longer frame alone, noise and the shake between them made every ratio too large, and the errors
+        // of a chain of frames multiply
+        const float both = 0.5f * (a + exp_ratio * b);
+        if (!(both >= lo && both < 0.9f * hi)) continue;
         r.push_back(a / b);
       }
       if (r.size() < 200) return;
@@ -805,7 +848,7 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
   {
     int bw = 0, bh = 0;
     std::vector<float> ref = alignmentGrey(frames[0], &bw, &bh);
-    const float mref = median_of(ref);
+    const std::vector<float> rref = hdr || prm.paper_parity ? std::vector<float>() : ranks(ref);
     const LkRef lref = LkPrepare(ref.data(), bh, bw, 3);
     // One thread per frame up to the cores minus the noise fit's (2026-11-20; was half the cores: 7 frames
     // ran in 2 rounds on the 8-core phone, ~0.75 s serial before any GPU work). LKRL_COARSE_THR overrides.
@@ -842,6 +885,11 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
     }
     early.release();
     S.ms_phase = now_ms() - t;
+    std::vector<std::array<double, 6>> Q(static_cast<size_t>(K), {1, 0, 0, 0, 1, 0});   // in bins
+    std::vector<std::vector<float>> movs(static_cast<size_t>(K));   // exposure matched
+    LkRef fine;   // the reference, one level
+    std::once_flag fine_once;
+    const bool check_scene = !hdr && !prm.paper_parity;
     std::vector<std::thread> pool;
     for (int tt = 0; tt < nthr; ++tt)
       pool.emplace_back([&, tt] {
@@ -852,14 +900,8 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
             gain[k] = 1.0f / erel[size_t(k)];
             for (float& v : mov) v *= gain[k];
           } else if (!prm.paper_parity) {
-            const float mm = median_of(mov);
-            if (mref > 0 && mm > 0) {
-              const float gk = mref / mm;
-              if (gk > 0.8f && gk < 1.25f && std::fabs(gk - 1.0f) > 0.002f) {
-                gain[k] = gk;
-                for (float& v : mov) v *= gk;
-              }
-            }
+            gain[k] = RankGain(rref, ranks(mov));
+            if (gain[k] != 1.0f) for (float& v : mov) v *= gain[k];
           }
           // Coarse LK iteration cap (2026-11-18): at full binned resolution noisy frames never reached the
           // 1e-3 px stop and ran all 40 iterations (3 of 7 on IMG_20260919_184641_979), most of the coarse
@@ -919,13 +961,73 @@ bool MergeFrames(Gpu* gpu, const std::vector<RawFrame>& frames_in, int W, int H,
                 std::fprintf(stderr, "frame %d peak %zu cost %.4f seed %.1f %.1f -> %.2f %.2f (A %.3f %.3f %.3f %.3f) err best %.5f cand %.5f n %zu/%zu\n",
                              k, pi, pk.cost, dx * bin, dy * bin, candidate_x * bin, candidate_y * bin, candidate[0], candidate[1], candidate[3], candidate[4],
                              fit.seed_error, fit.candidate_error, size_t(fit.common_samples), size_t(fit.seed_samples));
-              if (wider_context || fit.improves(0.95)) {
+              LkAgreement scene;   // the alignment must hold for the scene, not only for its brightest part
+              const bool better = wider_context || fit.improves(0.95);
+              if (better) scene = LkCompareScene(lref, mov.data(), best, candidate);
+              if (better && std::getenv("LKRL_PHASE_DBG"))
+                std::fprintf(stderr, "frame %d peak %zu scene: blocks %d, best %d, cand %d\n", k, pi, scene.blocks, scene.seed, scene.candidate);
+              if (better && scene.candidate >= scene.seed) {
                 best = candidate;
                 if (std::getenv("LKRL_PRINT_AFFINE"))
                   std::fprintf(stderr, "phase seed %zu selected for frame %d\n", pi, k);
               }
             }
             q = best;
+          }
+          Q[size_t(k)] = q;
+          movs[size_t(k)] = std::move(mov);
+        }
+      });
+    for (auto& th : pool) th.join();
+    pool.clear();
+    // A frame aligned to a passing car (2026-12-30): then standing still, or the motion of the frame before or after, fits more of the scene
+    // than the frame's own result, even unrefined. It starts again from there. Twice, so a right neighbour helps two frames on.
+    for (int round = 0; check_scene && round < 2; ++round) {
+      const std::vector<std::array<double, 6>> from = Q;
+      std::atomic<bool> changed{false};
+      for (int tt = 0; tt < nthr; ++tt)
+        pool.emplace_back([&, tt] {
+          for (int k = 1 + tt; k < K; k += nthr) {
+            const float* mov = movs[size_t(k)].data();
+            for (const int n : {0, k - 1, k + 1}) {   // frame 0: the reference, not moved
+              if (n >= K || (n == 0 && k == 1 && round > 0)) continue;
+              const std::array<double, 6>&seed = from[size_t(n)], own = Q[size_t(k)];
+              if (std::hypot(seed[2] - own[2], seed[5] - own[5]) < 1.0 && std::fabs(seed[1] - own[1]) + std::fabs(seed[3] - own[3]) < 0.002) continue;
+              const LkAgreement raw = LkCompareScene(lref, mov, own, seed);
+              if (raw.candidate <= raw.seed + raw.blocks / 100) continue;
+              // Refined over the whole frame where that fits more of it (it may walk back to the car), then on the blocks that match
+              std::call_once(fine_once, [&] { fine = LkPrepare(ref.data(), bh, bw, 1); });
+              std::array<double, 6> now = seed;
+              LkAgreement fit{raw.candidate, raw.candidate, raw.blocks};
+              const auto whole = LkAffineT(lref, mov, 16, &seed, 0.0, std::max(0, int(lref.r.size()) - 1));
+              if (const LkAgreement a = LkCompareScene(lref, mov, seed, whole); a.candidate > a.seed) { now = whole; fit = a; }
+              for (int it = 0; it < 4; ++it) {
+                std::vector<float> still;
+                LkCompareScene(lref, mov, now, now, &still);
+                const auto next = LkAffine(fine, still.data(), 16, &now);
+                const LkAgreement a = LkCompareScene(lref, mov, now, next);
+                if (a.candidate <= a.seed) break;
+                now = next; fit = a;
+              }
+              if (10 * fit.candidate < 11 * raw.seed) continue;   // as good as the same: a frame that was right stays as it was, to the bit
+              Q[size_t(k)] = now;
+              changed = true;
+              if (std::getenv("LKRL_PRINT_AFFINE"))
+                std::fprintf(stderr, "frame %d: realigned from frame %d, matching blocks %d -> %d (refined %d) of %d\n", k, n, raw.seed, raw.candidate, fit.candidate, raw.blocks);
+            }
+          }
+        });
+      for (auto& th : pool) th.join();
+      pool.clear();
+      if (!changed) break;
+    }
+    for (int tt = 0; tt < nthr; ++tt)
+      pool.emplace_back([&, tt] {
+        for (int k = 1 + tt; k < K; k += nthr) {
+          std::array<double, 6> q = Q[size_t(k)];
+          if (!hdr && !prm.paper_parity) {
+            gain[k] *= PlaceGain(ref, movs[size_t(k)], bw, bh, q, 1.0f);
+            if (!(std::fabs(gain[k] - 1.0f) > kGainStep)) gain[k] = 1.0f;
           }
           const int alignment_scale = prm.paper_parity ? 1 : bin;
           q[2] *= alignment_scale;

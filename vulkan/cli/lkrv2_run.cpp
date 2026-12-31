@@ -338,11 +338,7 @@ int main(int argc, char** argv) {
     std::vector<float> ex;
     for (const auto& pth : paths) ex.push_back(float(DngExposure(pth)));
     const bool all = std::all_of(ex.begin(), ex.end(), [](float v) { return v > 0; });
-    // A bracket, as the app's HDR capture, has an exposure step; auto-exposure drift inside a normal burst (2026-12-20,
-    // IMG_20260919_184641_979: 1.000 -> 0.967 over 16 frames) is not one. The app merges a normal burst without exposures,
-    // so the CLI now does too unless the frames span at least 1/3 EV (it took > 2 % as a bracket: blotches on a moving clipped lamp).
-    const auto mm = std::minmax_element(ex.begin(), ex.end());
-    const bool mixed = all && *mm.first < *mm.second * 0.79f;
+    const bool mixed = all && lkrl::IsBracket(ex);   // as the app: drifting auto exposure is an ordinary burst
     if (mixed) {
       prm.exposure = ex;
       std::printf("HDR bracket, exposure / reference:");

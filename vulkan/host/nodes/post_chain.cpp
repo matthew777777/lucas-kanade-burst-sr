@@ -17,12 +17,14 @@ PostChain::PostChain(TileState& t)
       strengths_(t, name, "post4", 8, sizeof(PostParams)), colour1_(t, name, "post5", 7, sizeof(PostParams)),
       colour2_(t, name, "post6", 4, sizeof(PostParams)), colour3_(t, name, "post7", 7, sizeof(PostParams)),
       join_(t, name, "post8", 9, sizeof(PostParams)), contrast_(t, name, "post9", 5, sizeof(PostParams)),
-      grain_(t, name, "post10", 6, sizeof(PostParams)), kept_(t, name, "post11", 6, sizeof(PostParams)),
+      grain_(t, name, "post10", 7, sizeof(PostParams)), kept_(t, name, "post11", 6, sizeof(PostParams)),
       demosaic_(t, name, "post12", 5, sizeof(PostParams), 2), floors_(t, name, "post13", 8, sizeof(PostParams)),
       lost1_(t, name, "post14", 5, sizeof(PostParams)), lost2_(t, name, "post15", 6, sizeof(PostParams)),
       lost3_(t, name, "post16", 4, sizeof(PostParams)), lost4_(t, name, "post17", 6, sizeof(PostParams)),
       lost5_(t, name, "post18", 4, sizeof(PostParams)), lost6_(t, name, "post19", 5, sizeof(PostParams)),
       lost7_(t, name, "post20", 5, sizeof(PostParams)),
+      cells_(t, name, "post21", 7, sizeof(PostParams)), near_(t, name, "post22", 6, sizeof(PostParams)), rows_(t, name, "post23", 4, sizeof(PostParams)),
+      area_(t, name, "post24", 7, sizeof(PostParams)), flat_(t, name, "post25", 6, sizeof(PostParams)),
       notches_(t, name, "look0", 4, sizeof(LookParams)), donors_(t, name, "look1", 5, sizeof(LookParams)),
       highlights_(t, name, "look2", 7, sizeof(LookParams)) {}
 
@@ -30,7 +32,7 @@ bool PostChain::On(const TileState& t) const {
   const Config& c = t.cfg;
   const float* cr = t.opt.contrast;
   if (!(c.post & 1) || t.hdr || t.paper || t.H < 48 || t.W < 48 || !t.output_passes) return false;
-  if (c.shrink_log || c.contrast_log || c.nan_test || !c.top_cut) return false;
+  if (c.shrink_log || c.contrast_log || c.nan_test || !c.top_cut || c.flat_limits) return false;
   if (!(c.shrink[0] > 0 || c.shrink[1] > 0) || int(c.shrink[2]) != 2 || !(c.shrink[4] > 0)) return false;
   if (!(cr[0] > 0) || cr[2] > 0 || int(3 * cr[1] + 0.5f) != 3) return false;   // the shader's blur has 3 px to each side
   const std::vector<float>& g = t.opt.grain;
@@ -71,6 +73,7 @@ PostParams PostChain::Settings(const TileState& t) const {
   p.clip = t.prm->clip;
   p.few = t.s == 2 && t.K > 1 ? std::clamp(0.45f * float(t.K), 3.0f, 6.0f) : 0.0f;   // finish/few_frames.cpp
   p.slim = t.slim;
+  p.flat_noise = std::min(t.H, t.W) / (8 * t.s) < 16 ? 0.0f : t.cfg.flat[t.s - 1].strength;
   return p;
 }
 
@@ -79,8 +82,9 @@ bool PostChain::Run(TileState& t) {
   if (!result.ready()) {
     // the solve is done with these two (every weights pass writes them anew); at 2x they are too small
     if (t.SampleBytes() < P * 16) { a_.Alloc(t.gpu, P * 16); b_.Alloc(t.gpu, P * 16); }
-    luma2_.Alloc(t.gpu, P * 4);
+    luma2_.Alloc(t.gpu, P * 8);
     for (GpuBuffer* g : {&power_, &coarse_, &strength_, &band_, &band2_, &change_, &squares_}) g->Alloc(t.gpu, Q * 16);
+    for (GpuBuffer* g : {&cell1_, &cell2_, &cell3_, &cell4_, &cell5_}) g->Alloc(t.gpu, P / (64 * t.s * t.s) * 16);
     power2_.Alloc(t.gpu, Q * 8); finest_.Alloc(t.gpu, Q * 8);
     result.Alloc(t.gpu, P * 12, true);
     if (!result.ready()) return false;
@@ -93,6 +97,14 @@ bool PostChain::Run(TileState& t) {
   split_({&c, &g, &b, &a, &power_, &coarse_}, p, gx, gy);
   luma_({&c, &g, &a, &luma2_, &power2_}, p, gx, gy);
   strengths_({&c, &g, &power_, &coarse_, &power2_, &strength_, &band_, &finest_}, p, hx, hy);
+  if (p.flat_noise > 0) {   // blends the luma strengths, st.w = the map
+    const int cx = Groups(t.W / (8 * t.s), 16), cy = Groups(t.H / (8 * t.s), 16);
+    cells_({&c, &g, &power_, &power2_, &strength_, &cell1_, &cell2_}, p, cx, cy);
+    near_({&c, &g, &cell1_, &cell2_, &cell3_, &cell4_}, p, cx, cy);
+    rows_({&c, &g, &cell3_, &cell5_}, p, cx, cy);
+    area_({&c, &g, &cell1_, &cell2_, &cell4_, &cell5_, &cell3_}, p, cx, cy);
+    flat_({&c, &g, &cell3_, &strength_, &power_, &power2_}, p, hx, hy);
+  }
   colour1_({&c, &g, &band_, &finest_, &strength_, &change_, &band2_}, p, hx, hy);
   colour2_({&c, &g, &band2_, &squares_}, p, hx, hy);
   colour3_({&c, &g, &squares_, &band_, &band2_, &strength_, &change_}, p, hx, hy);
@@ -100,7 +112,7 @@ bool PostChain::Run(TileState& t) {
   PostParams q = p;
   q.last = p.last && !t.keep_image;
   contrast_({&c, &g, &b, &a, &result}, q, gx, gy);
-  if (t.keep_image) grain_({&c, &g, &a, &t.image_copy, &result, &b}, p, gx, gy);
+  if (t.keep_image) grain_({&c, &g, &a, &t.image_copy, &result, &b, &strength_}, p, gx, gy);
   if (p.last) return true;
   return t.keep_image ? Finish(t, p, b, a) : Finish(t, p, a, b);
 }

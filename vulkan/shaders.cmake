@@ -27,19 +27,19 @@ foreach(v
     "hgf|v2q_hgf|PLAIN|1|-" "hgfq0|v2q_hgfq|MODE=0|1|-" "hgfq4|v2q_hgfq|MODE=4|1|-" "hgfq4x|v2q_hgfq|MODE=5|1|-"
     "seedavg|v2q_seedavg|PLAIN|1,2|half" "mean|v2q_mean|PLAIN|1,2|-" "meand|v2q_mean|COV|1,2|half"
     # camera model: residual and weights per sample, sums back to the image, sample positions
-    "data0|v2q_data|VAR=0|1,2|half" "data1|v2q_data|VAR=1|1,2|half" "data2|v2q_data|VAR=2|1,2|half" "data3|v2q_data|VAR=3|1,2|half"
-    "datav0|v2q_datav|VAR=0|1,2|half" "datav3|v2q_datav|VAR=3|1,2|half"
-    "toimg|v2q_toimg|PLAIN|1,2|-" "datav0t|v2q_datav|VAR=10|1,2|half" "datav2t|v2q_datav|VAR=12|1|half" "datav3t|v2q_datav|VAR=13|1,2|half" "datav4|v2q_datav|VAR=4|1,2|half" "datav4t|v2q_datav|VAR=14|1,2|half"
+    "data0|v2q_data|VAR=0|1,2|half" "data1|v2q_data|VAR=1|1,2|half" "data3|v2q_data|VAR=3|1,2|half"
+    "datav0|v2q_datav|VAR=0|1,2|half" "datav2|v2q_datav|VAR=2|1,2|half" "datav3|v2q_datav|VAR=3|1,2|half"
+    "toimg|v2q_toimg|PLAIN|1,2|-" "datav0t|v2q_datav|VAR=10|1,2|half" "datav2t|v2q_datav|VAR=12|1,2|half" "datav3t|v2q_datav|VAR=13|1,2|half" "datav4|v2q_datav|VAR=4|1,2|half" "datav4t|v2q_datav|VAR=14|1,2|half"
     "gather|v2q_gather|PLAIN|1,2|half" "gather2|v2q_gather|DUAL|1,2|half" "gatherz|v2q_gather|ZUPD|1,2|half"
     "gather1|v2q_gather1|PLAIN|1|half" "gather1d|v2q_gather1|DUAL|1|half"
     "gatherv|v2q_gatherv|PLAIN|1,2|half" "gatherv2|v2q_gatherv|DUAL|1,2|half" "gatherw|v2q_gatherw|PLAIN|1,2|half" "gatherwt|v2q_gatherw|TALL|2|half" "gatherw2|v2q_gatherw|DUAL|1,2|half"
     "pos|v2q_pos|PLAIN|1,2|-" "posq|v2q_pos|QUADPOS|1,2|-"
     # 2x camera model with an even blur (LKRV2_BLUR); + = a second define
     "toimgw|v2q_toimg|WIDE|2|-" "wide|v2q_wide|PLAIN|2|half" "datav0tw|v2q_datav|VAR=10+WIDE|2|half" "datav3tw|v2q_datav|VAR=13+WIDE|2|half" "datav4tw|v2q_datav|VAR=14+WIDE|2|half"
-    "jactw|v2q_jac|TEXZ+WIDE|2|half" "flktw|v2q_flk|TEXZ+WIDE|2|half" "data2tw|v2q_data|VAR=12+WIDE|2|half"
+    "jactw|v2q_jac|TEXZ+WIDE|2|half" "flktw|v2q_flk|TEXZ+WIDE|2|half" "datav2tw|v2q_datav|VAR=12+WIDE|2|half"
     "gatherww|v2q_gatherw|WIDE|2|half" "gatherwtw|v2q_gatherw|TALL+WIDE|2|half" "gatherw2w|v2q_gatherw|DUAL+WIDE|2|half"
     # motion
-    "jac|v2q_jac|PLAIN|1,2|half" "flk|v2q_flk|PLAIN|1,2|half" "jact|v2q_jac|TEXZ|2|half" "flkt|v2q_flk|TEXZ|2|half" "data2t|v2q_data|VAR=12|2|half"
+    "jac|v2q_jac|PLAIN|1,2|half" "flk|v2q_flk|PLAIN|1,2|half" "jact|v2q_jac|TEXZ|2|half" "flkt|v2q_flk|TEXZ|2|half"
     # frame weights
     "gate|v2q_gate|PLAIN|1,2|half" "gateq|v2q_gateq|PLAIN|1,2|half" "cons|v2q_cons|PLAIN|1,2|half" "consq|v2q_consq|PLAIN|1,2|half" "conss|v2q_conss|PLAIN|1,2|half" "gates|v2q_gates|PLAIN|1,2|half"
     "rbox|v2q_rbox|PLAIN|1,2|-" "rboxq|v2q_rboxq|PLAIN|1,2|-"
@@ -52,6 +52,8 @@ foreach(v
     # floors and finish
     "post12|v2q_post|STEP=12|2|-" "post13|v2q_post|STEP=13|1,2|-" "post14|v2q_post|STEP=14|1,2|-" "post15|v2q_post|STEP=15|1,2|-" "post16|v2q_post|STEP=16|1,2|-"
     "post17|v2q_post|STEP=17|1,2|-" "post18|v2q_post|STEP=18|1,2|-" "post19|v2q_post|STEP=19|1,2|-" "post20|v2q_post|STEP=20|1,2|-"
+    # where there is only noise
+    "post21|v2q_post|STEP=21|1,2|-" "post22|v2q_post|STEP=22|1,2|-" "post23|v2q_post|STEP=23|1,2|-" "post24|v2q_post|STEP=24|1,2|-" "post25|v2q_post|STEP=25|1,2|-"
     "look0|v2q_look|PART=0|1,2|-" "look1|v2q_look|PART=1|1,2|-" "look2|v2q_look|PART=2|1,2|-")
   string(REPLACE "|" ";" _v "${v}")
   list(GET _v 0 _n)

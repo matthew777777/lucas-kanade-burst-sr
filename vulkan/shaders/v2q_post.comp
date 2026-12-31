@@ -12,6 +12,7 @@
 // Floors and finish (finish/*.cpp), image = R, G, B, noise scale:
 //   12 demosaic of the reference where few frames merged   13 clip and ringing floors, noise scale, that demosaic blended in, checks
 //   14 .. 19 colour of lost frames (finish/lost_chroma): three box means, rows then columns        then v2q_look.comp
+//   21 .. 25 where there is only noise (host/v2_flat.h), after 4: cells, close by, area in x, area in y, strengths
 // A half-size plane holds 2 x 2 means.
 layout(push_constant) uniform PostParams {   // same block in the C++ host: v2_params.h, generated from here (params.cmake)
   int h;   // tile, sensor px
@@ -45,6 +46,7 @@ layout(push_constant) uniform PostParams {   // same block in the C++ host: v2_p
   float clip;
   float few;   // few-frame fallback ends at this many frames, 0 = off
   float slim;   // 1 = prediction is raw + residual
+  float flat_noise;   // strength of the noise removal where there is only noise (STEP 21 .. 25)
 } pc;
 #include "v2q_common.glsl"
 #if STEP >= 14 && STEP <= 19
@@ -60,6 +62,20 @@ const float NL[3] = float[3](0.80, 0.23, 0.10), NC[4] = float[4](0.33, 0.08, 0.0
 const float NL[3] = float[3](0.72, 0.48, 0.19), NC[4] = float[4](0.27, 0.15, 0.10, 0.07);
 #endif
 const float KH[4] = float[4](1.0, 0.717, 0.929, 0.982);
+// Only noise (FlatCfg in host/v2_flat.h): share of the noise that stays; limits
+#if S == 1
+const float FLAT_KEEP[3] = float[3](0.20, 0.35, 0.70);
+const vec3 FLAT_AREA = vec3(2.5, 0.95, 0.93), FLAT_NEAR = vec3(1.40, 1.45, 1.80), FLAT_TOP = vec3(5.0, 2.5, 3.0);
+#else
+const float FLAT_KEEP[3] = float[3](0.20, 0.20, 0.40);
+const vec3 FLAT_AREA = vec3(2.5, 1.13, 1.25), FLAT_NEAR = vec3(1.40, 1.45, 2.00), FLAT_TOP = vec3(16.0, 16.0, 3.0);
+#endif
+const float FLAT_SHADE = 1.5, FLAT_VISIBLE = 0.01;
+#define CS (8 * S)
+#define CX (WW / CS)
+#define CY (HH / CS)
+vec3 ramp(vec3 x, vec3 hi, vec3 soft) { return clamp(((1.0 + soft) * hi - x) / (soft * hi), 0.0, 1.0); }
+float min3(vec3 v) { return min(v.x, min(v.y, v.z)); }
 int refl(int i, int n) { i = abs(i); return i >= n ? 2 * n - 2 - i : i; }
 // Raw R, G, B of a grey with luma 1 (host/v2_grey.h). Colour is held as its distance from that grey: R - G and B - G less grey's own share
 vec3 greyOf() {
@@ -172,7 +188,7 @@ void main() {
 
 #elif STEP == 3
 layout(std430, binding = 2) readonly buffer IB { vec4 lo[]; };
-layout(std430, binding = 3) writeonly buffer OB { float lo2[]; };
+layout(std430, binding = 3) writeonly buffer OB { vec2 lo2[]; };   // smoothed twice, three times
 layout(std430, binding = 4) writeonly buffer H3 { vec2 h3[]; };   // half size: powers of the second and third size
 #define N 40
 #define M 32
@@ -191,7 +207,7 @@ void main() {
   barrier();
   ivec2 p = ivec2(gl_GlobalInvocationID.xy), l = ivec2(gl_LocalInvocationID.xy);
   if (p.x >= WW || p.y >= HH) return;
-  lo2[p.y * WW + p.x] = b[(l.y + 8) * M + l.x + 8];
+  lo2[p.y * WW + p.x] = vec2(b[(l.y + 8) * M + l.x + 8], c[l.y * 16 + l.x]);
   if (((p.x | p.y) & 1) != 0) return;
   vec2 e = vec2(0.0);
   for (int k = 0; k < 4; ++k) {
@@ -321,7 +337,7 @@ void main() {
 #elif STEP == 8
 layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
 layout(std430, binding = 3) readonly buffer LB { vec4 lo[]; };
-layout(std430, binding = 4) readonly buffer L2 { float lo2[]; };
+layout(std430, binding = 4) readonly buffer L2 { vec2 lo2[]; };
 layout(std430, binding = 5) readonly buffer UB { vec4 st[]; };
 layout(std430, binding = 6) readonly buffer SB { vec4 sc[]; };
 layout(std430, binding = 7) writeonly buffer OB { vec4 op[]; };   // luma, colours; coverage of green
@@ -332,11 +348,11 @@ void main() {
   int i = p.y * WW + p.x;
   ivec2 a = p >> 1, b = clamp(a + (p & 1) * 2 - 1, ivec2(0), ivec2(HX, HY) - 1);
   int q0 = a.y * HX + a.x, q1 = a.y * HX + b.x, q2 = b.y * HX + a.x, q3 = b.y * HX + b.x;
-  vec2 g = 0.5625 * st[q0].xy + 0.1875 * (st[q1].xy + st[q2].xy) + 0.0625 * st[q3].xy;
+  vec4 g = 0.5625 * st[q0] + 0.1875 * (st[q1] + st[q2]) + 0.0625 * st[q3];
   vec4 c = 0.5625 * sc[q0] + 0.1875 * (sc[q1] + sc[q2]) + 0.0625 * sc[q3];
   vec3 s = lo[i].xyz, v = ip[i].xyz - s;
-  float l2 = lo2[i];
-  op[i] = vec4(v.x * g.x + (s.x - l2) * g.y + l2, v.yz * c.xy + s.yz + c.zw, vec4(d[hrQuad(1, p.y, p.x)])[(p.y & 1) * 2 + (p.x & 1)] * float(S * S));
+  float l2 = lo2[i].x, third = g.w * (1.0 - FLAT_KEEP[2]) * (l2 - lo2[i].y);   // the third size is only cleaned where there is nothing but noise
+  op[i] = vec4(v.x * g.x + (s.x - l2) * g.y + l2 - third, v.yz * c.xy + s.yz + c.zw, vec4(d[hrQuad(1, p.y, p.x)])[(p.y & 1) * 2 + (p.x & 1)] * float(S * S));
 }
 
 #elif STEP == 9
@@ -410,6 +426,7 @@ layout(std430, binding = 2) readonly buffer IB { vec4 ip[]; };
 layout(std430, binding = 3) readonly buffer ZB { vec4 z[]; };   // the data image, quads
 layout(std430, binding = 4) writeonly buffer PB { float planar[]; };
 layout(std430, binding = 5) writeonly buffer OB { vec4 op[]; };
+layout(std430, binding = 6) readonly buffer UB { vec4 st[]; };
 #define N 24
 shared float r[N * N], u[N * 16];
 const float KG[5] = float[5](186.0 / 256.0, 56.0 / 256.0, -28.0 / 256.0, 8.0 / 256.0, -1.0 / 256.0);
@@ -430,6 +447,8 @@ void main() {
   int q = (l.y + 4) * 16 + l.x, i = p.y * WW + p.x;
   float s = KG[0] * u[q];
   for (int e = 1; e < 5; ++e) s += KG[e] * (u[q - 16 * e] + u[q + 16 * e]);
+  ivec2 a = p >> 1, b = clamp(a + (p & 1) * 2 - 1, ivec2(0), ivec2(HX, HY) - 1);
+  s *= 1.0 - (0.5625 * st[a.y * HX + a.x].w + 0.1875 * (st[a.y * HX + b.x].w + st[b.y * HX + a.x].w) + 0.0625 * st[b.y * HX + b.x].w);   // nothing but noise to bring back there
   vec3 c = ip[i].xyz + pc.grain * s / wb;
   if (pc.last != 0) { planar[i] = c.x; planar[HH * WW + i] = c.y; planar[2 * HH * WW + i] = c.z; }
   else op[i] = vec4(c, 0.0);
@@ -800,5 +819,115 @@ void main() {
   vec2 su = max(m.xy - nv, 0.0), l = f.xz * y + f.yw;
   vec2 d = l + max(su / (su + nv + 1e-20), m.w / (m.w + max(e1, 1e-12))) * (px.xz - y - l);
   ip[i] = vec4(y + d.x, y - 0.5 * (d.x + d.y), y + d.y, px.w);
+}
+
+#elif STEP == 21
+// Per 8 S px cell: mean and largest of power / expected noise power of the three sizes; luma, noise power
+layout(std430, binding = 2) readonly buffer H1 { vec4 h1[]; };
+layout(std430, binding = 3) readonly buffer H3 { vec2 h3[]; };
+layout(std430, binding = 4) readonly buffer UB { vec4 st[]; };
+layout(std430, binding = 5) writeonly buffer C1 { vec4 c1[]; };
+layout(std430, binding = 6) writeonly buffer C2 { vec4 c2[]; };
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= CX || p.y >= CY) return;
+  const int n = CS / 2;
+  const vec3 nl = vec3(NL[0], NL[1], NL[2]);
+  vec3 q = vec3(0.0), top = vec3(0.0);
+  vec2 m = vec2(0.0);
+  [[dont_unroll]] for (int k = 0; k < n * n; ++k) {
+    int i = (p.y * n + k / n) * HX + p.x * n + k % n;
+    float nv = st[i].z;
+    vec3 e = vec3(h1[i].x, h3[i]) / (nl * nl * max(nv, 1e-20));
+    q += e; top = max(top, e); m += vec2(h1[i].w, nv);
+  }
+  const float w = 1.0 / float(n * n);
+  c1[p.y * CX + p.x] = vec4(q, m.x) * w; c2[p.y * CX + p.x] = vec4(top, m.y * w);
+}
+
+#elif STEP == 22
+layout(std430, binding = 2) readonly buffer C1 { vec4 c1[]; };
+layout(std430, binding = 3) readonly buffer C2 { vec4 c2[]; };
+layout(std430, binding = 4) writeonly buffer C3 { vec4 c3[]; };   // may the cell be flat at all; that x the means
+layout(std430, binding = 5) writeonly buffer C4 { vec4 c4[]; };   // close by: powers, luma
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= CX || p.y >= CY) return;
+  int i = p.y * CX + p.x;
+  vec4 s = vec4(0.0);
+  for (int k = 0; k < 9; ++k) { ivec2 d = ivec2(k % 3, k / 3) - 1; s += (d.x == 0 ? 0.5 : 0.25) * (d.y == 0 ? 0.5 : 0.25) * c1[refl(p.y + d.y, CY) * CX + refl(p.x + d.x, CX)]; }
+  float m = min(min3(ramp(s.xyz, FLAT_AREA.x * FLAT_NEAR, vec3(0.4))), min3(ramp(c2[i].xyz, FLAT_AREA.x * 20.0 * FLAT_TOP, vec3(0.1))));
+  c3[i] = vec4(m, m * c1[i].xyz); c4[i] = s;
+}
+
+#elif STEP == 23 || STEP == 24
+// Means over the area: [1 4 6 4 1] / 16 with taps 1, 2, 4 apart, one after the other, as one filter
+const float KA[15] = float[15](344.0, 336.0, 315.0, 284.0, 246.0, 204.0, 161.0, 120.0, 84.0, 56.0, 35.0, 20.0, 10.0, 4.0, 1.0);
+#if STEP == 23
+layout(std430, binding = 2) readonly buffer C3 { vec4 c3[]; };
+layout(std430, binding = 3) writeonly buffer C5 { vec4 c5[]; };
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= CX || p.y >= CY) return;
+  int o = p.y * CX;
+  vec4 s = KA[0] * c3[o + p.x];
+  [[dont_unroll]] for (int e = 1; e < 15; ++e) s += KA[e] * (c3[o + refl(p.x - e, CX)] + c3[o + refl(p.x + e, CX)]);
+  c5[o + p.x] = s / 4096.0;
+}
+#else
+layout(std430, binding = 2) readonly buffer C1 { vec4 c1[]; };
+layout(std430, binding = 3) readonly buffer C2 { vec4 c2[]; };
+layout(std430, binding = 4) readonly buffer C4 { vec4 c4[]; };
+layout(std430, binding = 5) readonly buffer C5 { vec4 c5[]; };
+layout(std430, binding = 6) buffer C3 { vec4 c3[]; };   // xy out: the cell's own map, its noise / the fit
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= CX || p.y >= CY) return;
+  int i = p.y * CX + p.x;
+  vec4 s = KA[0] * c5[i];
+  [[dont_unroll]] for (int e = 1; e < 15; ++e) s += KA[e] * (c5[refl(p.y - e, CY) * CX + p.x] + c5[refl(p.y + e, CY) * CX + p.x]);
+  s /= 4096.0;
+  float wide = 0.0;   // luma over 5 x 5 of the smoothed cells
+  [[dont_unroll]] for (int k = 0; k < 25; ++k) { ivec2 d = ivec2(k % 5, k / 5) - 2; wide += K5[abs(d.x)] * K5[abs(d.y)] * c4[refl(p.y + d.y, CY) * CX + refl(p.x + d.x, CX)].w; }
+  vec3 area = s.yzw / max(s.x, 1e-6);
+  float r = max(area.x, 0.25), var = c2[i].w, d = c4[i].w - wide, m = c3[i].x;
+  float f = min(m, min3(ramp(vec3(area.x, area.yz / r), FLAT_AREA, vec3(0.1, 0.2, 0.25))));
+  f = min(f, ramp(vec3(d * d / max(r * var / float(CS * CS), 1e-20)), vec3(FLAT_SHADE), vec3(0.1)).x);
+  f = min(f, clamp(s.x / 0.15 - 1.0, 0.0, 1.0));
+  f = min(f, min(min3(ramp(c4[i].xyz / r, FLAT_NEAR, vec3(0.4))), min3(ramp(c2[i].xyz / r, 20.0 * FLAT_TOP, vec3(0.1)))));
+  c3[i].xy = vec2(f * clamp(sqrt(var) / max(c1[i].w, 1e-6) / FLAT_VISIBLE - 1.0, 0.0, 1.0) * pc.flat_noise, r);
+}
+#endif
+
+#elif STEP == 25
+// A cell counts as much as its worst neighbour; bilinear between the cell centres; single spots (stars) keep their strength
+layout(std430, binding = 2) readonly buffer C3 { vec4 c3[]; };
+layout(std430, binding = 3) buffer UB { vec4 st[]; };   // w out: the map
+layout(std430, binding = 4) readonly buffer H1 { vec4 h1[]; };
+layout(std430, binding = 5) readonly buffer H3 { vec2 h3[]; };
+float worst(int x, int y) {
+  float o = 1.0;
+  for (int k = 0; k < 9; ++k) o = min(o, c3[clamp(y + k / 3 - 1, 0, CY - 1) * CX + clamp(x + k % 3 - 1, 0, CX - 1)].x);
+  return o;
+}
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= HX || p.y >= HY) return;
+  vec2 f = clamp((vec2(p) + 0.5) / float(CS / 2) - 0.5, vec2(0.0), vec2(CX, CY) - 1.0);
+  ivec2 a = ivec2(f), b = min(a + 1, ivec2(CX, CY) - 1);
+  vec2 t = f - vec2(a);
+  float m = mix(mix(worst(a.x, a.y), worst(b.x, a.y), t.x), mix(worst(a.x, b.y), worst(b.x, b.y), t.x), t.y);
+  int i = p.y * HX + p.x;
+  if (m <= 0.0) return;   // st.w is 0 already
+  float keep = 1.0;
+  const vec3 nl = vec3(NL[0], NL[1], NL[2]);
+  [[dont_unroll]] for (int k = 0; k < 25; ++k) {
+    ivec2 q = clamp(p + ivec2(k % 5, k / 5) - 2, ivec2(0), ivec2(HX, HY) - 1), c = min(q / (CS / 2), ivec2(CX, CY) - 1);
+    int j = q.y * HX + q.x;
+    keep = min(keep, min3(ramp(vec3(h1[j].x, h3[j]) / (nl * nl * max(st[j].z, 1e-20) * c3[c.y * CX + c.x].y), FLAT_TOP, vec3(0.5))));   // st.z stays as it is
+  }
+  m *= keep;
+  vec4 s = st[i];
+  st[i] = vec4(mix(s.xy, vec2(FLAT_KEEP[0], FLAT_KEEP[1]), m), s.z, m);
 }
 #endif

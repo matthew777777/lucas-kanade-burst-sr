@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "v2_flat.h"
+
 namespace lkrv2 {
 struct ScaleConfig {
   // LKRV2_CONS (1X) "c,boost,last,tau1,tau2,...": frame consistency weights (nodes/frame_check). Needs at least one tau.
@@ -41,7 +43,7 @@ struct Config {
   bool own_eta = false;          // LKRV2_ETA given: the model's step sizes (already overridden by it) also with frame consistency weights
   bool half = true;              // LKRV2_HF=0: full-float sample planes
   bool textures = true;          // LKRV2_TEX=0: the passes that read the image through the texture unit use plain buffers instead (same values)
-  bool plane_textures = true;    // LKRV2_PLANETEX=0: learned demosaic and seed weights (1x) with their old reads
+  bool plane_textures = true;    // LKRV2_PLANETEX=0: learned demosaic (1x) with its old reads
   bool split = true;             // LKRV2_SPLIT=0: one submission per stage instead of one per image step
   bool check_first = true;       // LKRV2_FIRST=0: no test at all in the first round (1x)
   int first_round = 0;           // LKRV2_CONSFROM: first weight round (1 = no round with all frames)
@@ -69,6 +71,8 @@ struct Config {
   bool top_cut = true;           // LKRV2_TOPCUT=0
   float shrink[6] = {1.2f, 1.5f, 2.0f, 0.25f, 3.0f, 0.75f};   // LKRV2_SHRINK (nodes/shrink)
   bool shrink_set = false, contrast_set = false;               // given in the environment
+  bool flat_limits = false;      // limits given: host steps, the shader has the standard ones
+  FlatCfg flat[2] = {FlatCfg::At(1), FlatCfg::At(2)};   // 1x, 2x; LKRV2_FLAT "strength,level,2 wide,3 near,3 top,shade,3 keep,visible" for both, 0 = off (v2_flat.h)
   bool pepper = true;            // LKRV2_PEPPER=0
   bool clip_floor = true;        // LKRV2_CLIPFLOOR=0
   float ring_k = 1.0f, ring_lo = 3.0f, ring_hi = 6.0f;         // LKRV2_RINGFLOOR (0 = off), LKRV2_RINGPEAK "lo,hi"

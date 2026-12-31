@@ -19,6 +19,7 @@
 #include "v2_config.h"
 #include "v2_model.h"
 #include "v2_params.h"
+#include "v2_shrink.h"
 
 namespace lkrv2 {
 // Shader mode bits read by more than one pass
@@ -86,6 +87,7 @@ struct TileState {
   const float* bayer = nullptr;            // the reference as Bayer mosaic (block CFA: the binned view)
   std::vector<float>* out = nullptr;       // result, planar
   std::vector<float>* weights_out = nullptr;
+  ShrinkFlat flat;                         // where the image holds only noise (ShrinkNode)
   std::vector<float> filled, lower;        // brackets: the reference with its clipped samples filled; the scene's lower bound
   std::vector<uint8_t> unfilled;
   float clip_level = 0;                    // ordinary bursts: the clip as the frames see it

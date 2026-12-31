@@ -101,6 +101,14 @@ Config Read() {
   if (const char* e = Env("LKRV2_POST")) c.post = std::atoi(e);
   c.shrink_set = Set("LKRV2_SHRINK");
   if (const char* e = Env("LKRV2_SHRINK")) { float* v = c.shrink; v[1] = 0; std::sscanf(e, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]); }
+  if (const char* e = Env("LKRV2_FLAT")) {
+    const std::vector<float> v = FloatList(e);
+    c.flat_limits = v.size() > 1;
+    for (FlatCfg& f : c.flat) {
+      float* const to[] = {&f.strength, &f.level, f.wide, f.wide + 1, f.near, f.near + 1, f.near + 2, f.top, f.top + 1, f.top + 2, &f.shade, f.keep, f.keep + 1, f.keep + 2, &f.visible};
+      for (size_t i = 0; i < std::min(v.size(), std::size(to)); ++i) *to[i] = v[i];
+    }
+  }
   c.contrast_set = Set("LKRV2_CR") || Set("LKRV2_CR_1X");
   c.pepper = !Is("LKRV2_PEPPER", '0');
   c.clip_floor = !Is("LKRV2_CLIPFLOOR", '0');
